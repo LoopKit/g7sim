@@ -86,12 +86,12 @@ type Radio struct {
 // staticAddress derives a random static address from the serial, so each
 // emulated sensor is a distinct peripheral to iOS, as real sensors are.
 func staticAddress(serial uint64) [6]byte {
-	var a [6]byte // little endian, as HCI wants it
+	var a [6]byte // most significant byte first; cmd.LESetRandomAddress reverses it for HCI
 	x := serial*0x9E3779B97F4A7C15 + 0x632BE59BD9B4E019
 	for i := range a {
 		a[i] = byte(x >> (8 * i))
 	}
-	a[5] |= 0xC0
+	a[0] |= 0xC0
 	return a
 }
 
@@ -115,7 +115,7 @@ func NewRadio(sensor *g7.Sensor, maxConnections int) (*Radio, error) {
 	if err := d.Option(gatt.LnxSendHCIRawCommand(&cmd.LESetRandomAddress{RandomAddress: addr}, nil)); err != nil {
 		return nil, err
 	}
-	log.Printf("sensor address %02X:%02X:%02X:%02X:%02X:%02X", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0])
+	log.Printf("sensor address %02X:%02X:%02X:%02X:%02X:%02X", addr[0], addr[1], addr[2], addr[3], addr[4], addr[5])
 
 	r := &Radio{sensor: sensor, device: d, links: map[gatt.Central]*link{}}
 	d.Handle(
