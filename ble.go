@@ -95,11 +95,11 @@ func staticAddress(serial uint64) [6]byte {
 	return a
 }
 
-func NewRadio(sensor *g7.Sensor, maxConnections int) (*Radio, error) {
+func NewRadio(sensor *g7.Sensor, maxConnections, hci int) (*Radio, error) {
 	interval := uint16(sensor.Timing.AdvertisingInterval / (625 * time.Microsecond))
 	d, err := gatt.NewDevice(
 		gatt.LnxMaxConnections(maxConnections),
-		gatt.LnxDeviceID(-1, true),
+		gatt.LnxDeviceID(hci, true),
 		gatt.LnxSetAdvertisingParameters(&cmd.LESetAdvertisingParameters{
 			AdvertisingIntervalMin: interval,
 			AdvertisingIntervalMax: interval,
