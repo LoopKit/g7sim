@@ -399,8 +399,10 @@ func (c *central) handleWrite(reqType byte, b []byte) []byte {
 		return attErrorRsp(reqType, h, attEcodeInvalAttrValueLen)
 	}
 	ccc := binary.LittleEndian.Uint16(value)
-	// char := a.pvt.(*Descriptor).char
 	if ccc&(gattCCCNotifyFlag|gattCCCIndicateFlag) != 0 {
+		if d, ok := a.pvt.(*Descriptor); ok && d.char.subscribeAllowed != nil && !d.char.subscribeAllowed(c) {
+			return attErrorRsp(reqType, h, attEcodeAuthentication)
+		}
 		c.startNotify(&a, int(c.mtu-3))
 	} else {
 		c.stopNotify(&a)

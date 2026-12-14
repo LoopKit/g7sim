@@ -13,6 +13,7 @@ import (
 
 	"github.com/loopkit/g7sim/g7"
 	"github.com/paypal/gatt"
+	"github.com/paypal/gatt/linux"
 	"github.com/paypal/gatt/linux/cmd"
 )
 
@@ -118,6 +119,7 @@ func NewRadio(sensor *g7.Sensor, maxConnections, hci int) (*Radio, error) {
 	log.Printf("sensor address %02X:%02X:%02X:%02X:%02X:%02X", addr[0], addr[1], addr[2], addr[3], addr[4], addr[5])
 
 	r := &Radio{sensor: sensor, device: d, links: map[gatt.Central]*link{}}
+	linux.PairingRefused = sensor.NotePairingRefused
 	d.Handle(
 		gatt.CentralConnected(r.connected),
 		gatt.CentralDisconnected(r.disconnected),
@@ -150,6 +152,16 @@ func (r *Radio) addServices() {
 	for _, c := range []g7.Char{g7.CharControl, g7.CharAuth, g7.CharBackfill, g7.CharCertificate} {
 		c := c
 		ch := s.AddCharacteristic(charUUIDs[c])
+		if c == g7.CharControl {
+			ch.RequireAuthenticationToSubscribe(func(central gatt.Central) bool {
+				if r.sensor.Bonded() {
+					return true
+				}
+				log.Printf("%s: control subscription refused: insufficient authentication (no bond)", strings.ToUpper(central.ID()))
+				r.sensor.NoteControlRefused()
+				return false
+			})
+		}
 		ch.HandleWriteFunc(func(req gatt.Request, data []byte) byte {
 			r.enqueue(req.Central, event{char: c, data: append([]byte{}, data...)})
 			return 0

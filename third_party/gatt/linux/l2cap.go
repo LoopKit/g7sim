@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/paypal/gatt/linux/cmd"
 )
@@ -194,6 +195,28 @@ func (c *conn) handleSignal(a *aclData) error {
 	log.Printf("ignore l2cap signal:[ % X ]", a.b)
 	// FIXME: handle LE signaling channel (CID: 5)
 	return nil
+}
+
+// PairingRefused, when set, is called for each pairing request refused.
+var PairingRefused func()
+
+// handleSMP refuses pairing: there is no Security Manager here. Like an
+// unbonded G7, the link then ends. Runs the reply off the HCI loop, which
+// holds the connection table.
+func (c *conn) handleSMP(a *aclData) {
+	if len(a.b) < 5 || a.b[4] != 0x01 { // Pairing Request
+		log.Printf("smp: ignoring [ % X ] on 0x%04x", a.b, c.attr)
+		return
+	}
+	log.Printf("smp: refusing a pairing request on 0x%04x", c.attr)
+	if PairingRefused != nil {
+		PairingRefused()
+	}
+	go func() {
+		c.write(0x06, []byte{0x05, 0x05}) // Pairing Failed: pairing not supported
+		time.Sleep(100 * time.Millisecond)
+		c.Close()
+	}()
 }
 
 func (c *conn) completed(n int) {
