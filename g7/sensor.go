@@ -117,6 +117,8 @@ type Sensor struct {
 	win         *window
 	rejections  int
 	lockedUntil time.Time
+
+	linksOpened, controlRefusals, pairingRefusals int
 }
 
 func NewSensor(state *State, path string, timing Timing) *Sensor {
@@ -346,6 +348,7 @@ func (a LinkAnswer) String() string {
 func (s *Sensor) LinkOpened(addr string, now time.Time, mode AdvertMode) LinkAnswer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.linksOpened++
 	if s.win == nil {
 		return LinkUnanswered
 	}
@@ -523,6 +526,10 @@ func (s *Sensor) Status() map[string]interface{} {
 		"lifetimeHours": s.state.Lifetime().Hours(), "warmupMinutes": s.state.Warmup.Minutes(),
 		"activation": s.state.Activation, "slots": slots,
 		"glucoseMode": s.glucose.Describe(),
+		"bond": map[string]interface{}{
+			"bonded": len(s.state.Slots) > 0, "controlRefusals": s.controlRefusals,
+			"pairingRefusals": s.pairingRefusals, "linksOpened": s.linksOpened,
+		},
 	}
 	if r := s.state.latest(); r != nil {
 		out["latest"] = r
@@ -546,6 +553,30 @@ func (s *Sensor) SetGlucoseMode(m GlucoseMode) {
 	s.glucose.SetMode(m)
 	s.state.Glucose = m
 	s.save()
+}
+
+// Bonded reports whether a display has paired. A real G7 bonds with the
+// phone that pairs it, and refuses control notifications on links from an
+// unbonded phone. Phones rotate their addresses, so the bond is modelled
+// for the sensor as a whole, as if one phone were in range.
+func (s *Sensor) Bonded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.state.Slots) > 0
+}
+
+// NoteControlRefused and NotePairingRefused count what an unbonded phone
+// ran into, for a test harness reading /status.
+func (s *Sensor) NoteControlRefused() {
+	s.mu.Lock()
+	s.controlRefusals++
+	s.mu.Unlock()
+}
+
+func (s *Sensor) NotePairingRefused() {
+	s.mu.Lock()
+	s.pairingRefusals++
+	s.mu.Unlock()
 }
 
 // ForgetSlots drops every display's key, as a sensor replaced in place would.

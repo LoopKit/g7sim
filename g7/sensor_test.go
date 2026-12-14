@@ -273,3 +273,18 @@ func TestAdvertIntervalSlowerUntilPaired(t *testing.T) {
 		t.Fatalf("paired interval %v", got)
 	}
 }
+
+func TestBondedOncePaired(t *testing.T) {
+	s, now := newTestSensor(t)
+	if s.Bonded() {
+		t.Fatal("a new sensor is bonded")
+	}
+	s.Authenticated("AA", 2, []byte{1, 2, 3}, now)
+	if !s.Bonded() {
+		t.Fatal("not bonded after pairing")
+	}
+	s.ForgetSlots()
+	if s.Bonded() {
+		t.Fatal("still bonded after forgetting")
+	}
+}
