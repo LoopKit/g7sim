@@ -340,9 +340,9 @@ func (h *HCI) handleDisconnectionComplete(b []byte) error {
 	}
 	hh := ep.ConnectionHandle
 	h.connsmu.Lock()
-	defer h.connsmu.Unlock()
 	c, found := h.conns[hh]
 	if !found {
+		h.connsmu.Unlock()
 		// should not happen, just be cautious for now.
 		log.Printf("l2conn: disconnecting a disconnected 0x%04X connection", hh)
 		return nil
@@ -350,6 +350,7 @@ func (h *HCI) handleDisconnectionComplete(b []byte) error {
 	delete(h.conns, hh)
 	c.released()
 	close(c.aclc)
+	h.connsmu.Unlock()
 	h.setAdvertiseEnable(true)
 	return nil
 }

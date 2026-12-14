@@ -101,6 +101,7 @@ func main() {
 	lifetime := flag.Duration("lifetime", 0, "rated lifetime of a new sensor, before the 12 h grace period (default: from -days)")
 	warmup := flag.Duration("warmup", 0, "warmup of a new sensor (default: from -days)")
 	maxConn := flag.Int("max-connections", 4, "simultaneous links the controller accepts")
+	hci := flag.Int("hci", -1, "Bluetooth adapter to advertise from: 1 for hci1, -1 for the first with LE support")
 	api := flag.String("api", ":8080", "HTTP control API address")
 	transport := flag.String("transport", "ble", "ble (a Linux Bluetooth adapter) or impossible (ImpossiBLE's socket, for an app in the iOS Simulator)")
 	socket := flag.String("socket", "/tmp/impossible.sock", "ImpossiBLE socket for -transport impossible")
@@ -154,7 +155,7 @@ func main() {
 	var radio radio
 	switch *transport {
 	case "ble":
-		r, err := NewRadio(sensor, *maxConn)
+		r, err := NewRadio(sensor, *maxConn, *hci)
 		if err != nil {
 			log.Fatalf("starting Bluetooth: %v", err)
 		}

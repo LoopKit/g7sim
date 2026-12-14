@@ -53,8 +53,9 @@ version reply. `-lifetime` (before the 12-hour grace period) and `-warmup` overr
 lengths. All of these are fixed when a sensor is created; to change them, start a new sensor
 with `-fresh` or from the web UI.
 
-The emulator takes over `hci0`, so it cannot run beside the pod simulator on one adapter;
-use a USB dongle for the second one. The sensor advertises from a random static address
+The emulator takes over a whole adapter, so it cannot run beside the pod simulator on one
+adapter; use a USB dongle for the second one and name it with `-hci 1` (the default, `-1`,
+takes the first adapter with LE support, usually `hci0`). The sensor advertises from a random static address
 derived from its serial, so each `-fresh` sensor is a new peripheral to iOS.
 
 ### bluetoothd conflicts for the adapter
