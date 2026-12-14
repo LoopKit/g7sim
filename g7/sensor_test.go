@@ -262,3 +262,14 @@ func TestExtendedVersionMatchesCaptures(t *testing.T) {
 		}
 	}
 }
+
+func TestAdvertIntervalSlowerUntilPaired(t *testing.T) {
+	s, now := newTestSensor(t)
+	if got := s.AdvertInterval(); got != s.Timing.UnpairedInterval {
+		t.Fatalf("unpaired interval %v", got)
+	}
+	s.Authenticated("AA", DisplayPhone, []byte{1, 2, 3}, now)
+	if got := s.AdvertInterval(); got != s.Timing.AdvertisingInterval {
+		t.Fatalf("paired interval %v", got)
+	}
+}

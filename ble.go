@@ -77,10 +77,22 @@ type Radio struct {
 	sensor *g7.Sensor
 	device gatt.Device
 
-	mu    sync.Mutex
-	links map[gatt.Central]*link
-	mode  g7.AdvertMode
-	types byte
+	mu       sync.Mutex
+	links    map[gatt.Central]*link
+	mode     g7.AdvertMode
+	types    byte
+	interval time.Duration
+}
+
+func advertisingParameters(interval time.Duration) *cmd.LESetAdvertisingParameters {
+	n := uint16(interval / (625 * time.Microsecond))
+	return &cmd.LESetAdvertisingParameters{
+		AdvertisingIntervalMin: n,
+		AdvertisingIntervalMax: n,
+		AdvertisingType:        0x00, // connectable undirected
+		OwnAddressType:         0x01, // random
+		AdvertisingChannelMap:  0x7,
+	}
 }
 
 // staticAddress derives a random static address from the serial, so each
@@ -96,17 +108,11 @@ func staticAddress(serial uint64) [6]byte {
 }
 
 func NewRadio(sensor *g7.Sensor, maxConnections int) (*Radio, error) {
-	interval := uint16(sensor.Timing.AdvertisingInterval / (625 * time.Microsecond))
+	interval := sensor.AdvertInterval()
 	d, err := gatt.NewDevice(
 		gatt.LnxMaxConnections(maxConnections),
 		gatt.LnxDeviceID(-1, true),
-		gatt.LnxSetAdvertisingParameters(&cmd.LESetAdvertisingParameters{
-			AdvertisingIntervalMin: interval,
-			AdvertisingIntervalMax: interval,
-			AdvertisingType:        0x00, // connectable undirected
-			OwnAddressType:         0x01, // random
-			AdvertisingChannelMap:  0x7,
-		}),
+		gatt.LnxSetAdvertisingParameters(advertisingParameters(interval)),
 	)
 	if err != nil {
 		return nil, err
@@ -117,7 +123,7 @@ func NewRadio(sensor *g7.Sensor, maxConnections int) (*Radio, error) {
 	}
 	log.Printf("sensor address %02X:%02X:%02X:%02X:%02X:%02X", addr[0], addr[1], addr[2], addr[3], addr[4], addr[5])
 
-	r := &Radio{sensor: sensor, device: d, links: map[gatt.Central]*link{}}
+	r := &Radio{sensor: sensor, device: d, links: map[gatt.Central]*link{}, interval: interval}
 	d.Handle(
 		gatt.CentralConnected(r.connected),
 		gatt.CentralDisconnected(r.disconnected),
@@ -267,11 +273,17 @@ func (r *Radio) Run() {
 	for range time.Tick(50 * time.Millisecond) {
 		mode := r.sensor.Tick(time.Now())
 		types := r.sensor.TypesInUse()
+		interval := r.sensor.AdvertInterval()
 
 		r.mu.Lock()
-		changed := mode != r.mode || (mode == g7.AdvertFull && types != r.types)
-		r.mode, r.types = mode, types
+		newInterval := interval != r.interval
+		changed := mode != r.mode || (mode == g7.AdvertFull && types != r.types) || (mode != g7.AdvertOff && newInterval)
+		r.mode, r.types, r.interval = mode, types, interval
 		r.mu.Unlock()
+		if newInterval {
+			// Applied by the next Advertise.
+			r.device.Option(gatt.LnxSetAdvertisingParameters(advertisingParameters(interval)))
+		}
 		if !changed {
 			continue
 		}
@@ -282,7 +294,7 @@ func (r *Radio) Run() {
 		} else {
 			err = r.device.Advertise(r.advertisement(mode, types))
 		}
-		log.Printf("advertising %s (types in use %02x)", mode, types)
+		log.Printf("advertising %s every %v (types in use %02x)", mode, interval, types)
 		if err != nil {
 			log.Printf("advertising %s: %v", mode, err)
 		}

@@ -33,6 +33,7 @@ type Timing struct {
 	MinuteCallLength time.Duration
 
 	AdvertisingInterval time.Duration // ~160 ms between adverts
+	UnpairedInterval    time.Duration // ~1.3 s before a phone has paired
 
 	SlotHold time.Duration // a quiet display keeps its slot ~15 min
 
@@ -55,6 +56,7 @@ func MeasuredTiming() Timing {
 		ExtendedWindows:        2,
 		MinuteCallLength:       3 * time.Second,
 		AdvertisingInterval:    160 * time.Millisecond,
+		UnpairedInterval:       1300 * time.Millisecond,
 		SlotHold:               15 * time.Minute,
 		IdleDisconnect:         2 * time.Second,
 		HandshakeIdle:          15 * time.Second,
@@ -203,10 +205,9 @@ func (s *Sensor) Tick(now time.Time) AdvertMode {
 		return AdvertOff
 	}
 
-	// A sensor that has never paired stays fully discoverable between bursts,
-	// so a phone can find it to pair at any time; a new sensor advertises
-	// aggressively before its first connection. It settles into the measured
-	// grid once a phone has connected.
+	// A sensor that has never paired advertises all the time, at the slower
+	// unpaired interval, so a phone can find it to pair. It settles into the
+	// measured grid once a phone has connected.
 	if s.state.Slots[DisplayPhone] == nil {
 		return AdvertFull
 	}
@@ -294,6 +295,16 @@ func (s *Sensor) displayMissing() bool {
 		}
 	}
 	return false
+}
+
+// AdvertInterval is the spacing between adverts the sensor uses now.
+func (s *Sensor) AdvertInterval() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Slots[DisplayPhone] == nil {
+		return s.Timing.UnpairedInterval
+	}
+	return s.Timing.AdvertisingInterval
 }
 
 // TypesInUse is the advertisement's byte of display types holding a slot.
