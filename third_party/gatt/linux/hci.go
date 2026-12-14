@@ -394,6 +394,10 @@ func (h *HCI) handleL2CAP(b []byte) error {
 		c.handleSignal(a)
 		return nil
 	}
+	if cid == 6 {
+		c.handleSMP(a)
+		return nil
+	}
 	c.aclc <- a
 	return nil
 }

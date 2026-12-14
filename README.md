@@ -79,12 +79,19 @@ time, and a phone will reject readings from a sensor whose clock is off.
 
 Unlike a real G7, the emulator does **not** appear under Settings → Bluetooth on the phone,
 and pairing creates no system-level bond. The raw-HCI stack it uses has no Security Manager
-(SMP) layer: it serves ATT only and never answers a pairing request, so iOS connects without
-encrypting the link. This is harmless — the G7 direct connection authenticates entirely at
-the application layer (the 4-digit-code J-PAKE handshake and the AES reconnect challenge), so
-readings flow normally. The one visible difference is that the sensor is absent from the
-phone's Bluetooth list, and the app's "forget the sensor under Settings → Bluetooth" step is
-a no-op for it.
+(SMP) layer, so iOS connects without encrypting the link. The G7 direct connection
+authenticates at the application layer (the 4-digit-code J-PAKE handshake and the AES
+reconnect challenge), so readings flow normally. The sensor is absent from the phone's
+Bluetooth list, and the app's "forget the sensor under Settings → Bluetooth" step is a no-op
+for it.
+
+What the missing bond would change is modelled. A real G7 refuses control notifications on a
+link from a phone it hasn't bonded with: the subscription gets insufficient authentication,
+iOS then asks to pair, the pairing fails and the link drops. On the Pi, until a display has
+paired (a slot is held), a control subscription gets insufficient authentication, and a
+pairing request gets Pairing Failed and ends the link. Phones rotate their addresses, so the
+bond belongs to the sensor as a whole, as if one phone were in range; `/forget` drops it.
+`/status` counts the refusals under `bond`.
 
 ### Web UI
 

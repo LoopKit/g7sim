@@ -135,6 +135,8 @@ type Characteristic struct {
 	whandler WriteHandler
 	nhandler NotifyHandler
 
+	subscribeAllowed func(Central) bool
+
 	h    uint16
 	vh   uint16
 	endh uint16
@@ -297,6 +299,13 @@ func (c *Characteristic) HandleNotify(h NotifyHandler) {
 	}
 	c.cccd = cd
 	c.descs = append(c.descs, cd)
+}
+
+// RequireAuthenticationToSubscribe answers a subscription with insufficient
+// authentication while allowed returns false, as an unbonded peripheral does
+// for an encrypted characteristic.
+func (c *Characteristic) RequireAuthenticationToSubscribe(allowed func(Central) bool) {
+	c.subscribeAllowed = allowed
 }
 
 // HandleNotifyFunc calls HandleNotify(NotifyHandlerFunc(f)).
