@@ -236,6 +236,8 @@ nRF sniffer following a real G7 with a phone and a watch in October 2026. All va
 in `g7.MeasuredTiming()`.
 
 - A reading every 300 s from activation; the burst starts 2.5 s after it, adverts 160 ms apart.
+- Before a phone has paired, the sensor advertises all the time, 1.3 s apart (a real G7 in
+  December 2026, from a passive scanner).
 - Every held display collected: the burst ends at start + 7 s, or 1 s after the last link closes.
 - A held display missing, in its first two missed windows: start + 26 s, or 19 s after the last close.
 - Missing for longer: start + 8 s. Nobody connected at all: 25 s.
