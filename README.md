@@ -94,6 +94,36 @@ pairing request gets Pairing Failed and ends the link. Phones rotate their addre
 bond belongs to the sensor as a whole, as if one phone were in range; `/forget` drops it.
 `/status` counts the refusals under `bond`.
 
+A display's own bond is modelled too. A real G7 answers a new key with `05 01 02`
+(authenticated, no Bluetooth bond). The display writes its keep-alive (`06 1E`, answered
+`06 00`) and its bond request (`07`); the sensor answers `07 00` and at once sends a Bluetooth
+Security Request, and the display's system decides. If it pairs, the sensor sends `08 01` and
+serves glucose, and later connections get `05 01 01`. If it refuses (an iPhone or Apple Watch
+whose app is not in front), the sensor hangs up about 0.2 s later. If it shows its Pair alert
+and nobody answers, the sensor hangs up when the keep-alive runs out. An unbonded display gets
+no glucose; its key is kept, and at the next connection it gets `05 01 02` and asks to bond
+again. A key that has not bonded is no bond for the control subscription above.
+
+The emulator cannot pair, so `-bond` (or `POST /bond`, or the setting on the web page) plays
+the display's system:
+
+- `off` (the default) bonds at once, for unattended runs;
+- `refuse` hangs up 0.2 s after `07 00` and serves nothing, as with the app not in front;
+- `ask` holds the link for Pair from the page or `POST /bond {"accept":3}`, as long as the
+  keep-alive says (about 31 s after `06 1E`), as a person must tap Pair on the device;
+- `request` (Pi only) sends the sensor's real Security Request (`0B 09`) and lets the phone or
+  watch decide. A refusal (Pairing Failed) hangs up as `refuse` does. A Pairing Request gets
+  the sensor's Pairing Response (`02 03 00 09 10 02 03`), on which the device shows its Pair
+  alert; its public key, sent when the person taps Pair, counts as Pair, and the emulator
+  declines the rest of the pairing (Pairing Failed, pairing not supported) and serves glucose
+  on the unencrypted link. Over the Simulator's socket there is no security channel, and
+  `request` behaves as `ask`.
+
+`POST /bond {"forget":3}` plays a display forgetting the sensor in its Bluetooth settings: its
+key still authenticates, with `05 01 02`, and it must bond again. The keep-alive may come more
+than once before the bond request (Dexcom's watch app writes `06 FA` and waits for the person
+to open it); the link is held for the seconds the last one names, plus one.
+
 ### Web UI
 
 Open `http://<pi>:8080/` for a control panel: the current reading and state, the
@@ -298,8 +328,9 @@ client is on:
   sensor's cert and reading the client's on each), deriving the session key. Then the
   AES `challenge`, then `certificatePhase` (answering each `0B` with a block of the
   length it declares, which the client reads but does not verify), `keyChallenge` (`0C`),
-  and `finalize` (`06`/`07`/`08`).
-- `02 …` — a reconnect. Straight to `challenge` with the slot's stored key.
+  and `finalize` (`06`/`07`, then the bond and `08 01`).
+- `02 …` — a reconnect. Straight to `challenge` with the slot's stored key; a key with no
+  bond (`05 01 02`) runs the certificate phase, the key challenge and `finalize` again.
 
 `challenge` answers the client's challenge under the key and poses its own; a wrong answer
 is a `05 02 01` rejection. With no stored key (the slot was forgotten) it replies with
@@ -334,6 +365,11 @@ been run end to end against the app; the first real check is to pair from Loop:
 
 then read the emulator log beside Loop's device communication log — the two show the same
 exchange from both ends.
+
+### Where it differs from a real G7
+
+[`docs/REALITY_GAPS.md`](docs/REALITY_GAPS.md) lists the known differences between the
+emulator and a real sensor, each with what a real G7 does and how that is known.
 
 ## Credits and license
 
