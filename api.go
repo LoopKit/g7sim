@@ -17,6 +17,8 @@ import (
 //	               {"kind":"walk","value":140}
 //	               add "algorithmState":18 to simulate a sensor issue
 //	POST /forget                 drop every display's key
+//	POST /dexcom-app {"on":true}  a simulated Dexcom app shares each link, from the next
+//	                              connection; a restart goes back to the -dexcom-app flag
 //	POST /force-quit             (-transport impossible) the app's end is a force-quit:
 //	                             drop what it left lodged instead of relaunching it
 //	POST /new      {"model":"stelo","days":15,"code":"1234","serial":0,
@@ -56,6 +58,22 @@ func serveAPI(addr string, sensor *g7.Sensor, replace func(*g7.State)) {
 		}
 		sensor.ForgetSlots()
 		log.Printf("forgot every display's key")
+		writeJSON(w, sensor.Status())
+	})
+	http.HandleFunc("/dexcom-app", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST {\"on\":true} or {\"on\":false}", http.StatusMethodNotAllowed)
+			return
+		}
+		var m struct {
+			On *bool `json:"on"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&m); err != nil || m.On == nil {
+			http.Error(w, "bad Dexcom-app request", http.StatusBadRequest)
+			return
+		}
+		g7.DexcomApp.Store(*m.On)
+		log.Printf("Dexcom-app mode: %v", *m.On)
 		writeJSON(w, sensor.Status())
 	})
 	http.HandleFunc("/new", func(w http.ResponseWriter, r *http.Request) {

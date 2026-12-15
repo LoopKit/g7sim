@@ -132,7 +132,7 @@ Bluetooth permission, so it runs on any Mac, including a CI virtual machine.
 ```bash
 go build -o g7sim .
 ./g7sim -transport impossible -fresh -code 4321 -serial 7810293746
-simulator/build-impossible.sh        # prints the path of libImpossiBLE.dylib
+simulator/build-impossible.sh        # prints the paths of libImpossiBLE.dylib and libImpossiBLE-watch.dylib
 ```
 
 Loop needs no change to use it: ImpossiBLE is injected at launch.
@@ -174,6 +174,27 @@ Each provider sees the app as its only client. The mux sends the app's session-w
 connect to a peripheral it has not seen (one the app retrieved after a relaunch) goes to all,
 and the one that holds it owns it. A provider that restarts rejoins, and its peripherals
 disconnect from the app meanwhile, as a device that powers off does.
+
+Several apps can share the mux, such as Loop's phone app and its watch app in a paired pair of
+Simulators (inject `libImpossiBLE-watch.dylib` into the watch app). Each provider still sees one
+client. A peripheral has one link, as over the air: the app that holds it talks to it, another
+app's connect waits until the holder lets go, and its other requests are answered as on a
+disconnected peripheral. Each connect names its app, so g7sim treats each app as its own
+display, with its own share of every reading. A connection event (another app's link coming up)
+reaches every app that registered for connection events, as in iOS.
+
+With `-api :8087` an app or a provider can be taken out of range and brought back, for tests
+that need a phone away from its pod or a pod out of reach:
+
+```bash
+curl -X POST 'localhost:8087/range?app=<bundle id>&in=0'   # the app out of range
+curl -X POST 'localhost:8087/range?provider=pod&in=0'      # the pod out of range of every app
+curl 'localhost:8087/range'                                 # what is out of range
+```
+
+A link that goes out of range drops with a timeout, a connect waits, and the peripheral's last
+advertisement is repeated when the app is back. `MUX_TRACE=1` logs each request and event for a
+peripheral with the app that holds it.
 
 For [suspension](#background-wakes-suspension-and-termination), give `-suspend` to the mux
 rather than to g7sim, so every provider's messages wake the app:
@@ -306,6 +327,26 @@ is a `05 02 01` rejection. With no stored key (the slot was forgotten) it replie
 noise, so the client's own verification fails and it re-pairs with the code. On success,
 `session()` answers the control opcodes: `4e` glucose, `59` backfill, `52`/`4a` versions,
 `34`/`32` calibration. It hangs up after `sessionIdle` of quiet.
+
+### A client that only observes (`-dexcom-app`)
+
+Stock G7SensorKit never authenticates: on a phone or a watch it relies on the Dexcom app,
+whose link it shares, and only listens. With `-dexcom-app` (or `POST /dexcom-app {"on":true}`,
+or the checkbox on the page), a simulated Dexcom app shares each link. A client that listens to
+the authentication characteristic without first listening to the certificate one (as
+G7SensorKit does when it authenticates itself) is taken for an observer. It sees `05 01 01`
+(authenticated and bonded), then the reading once it listens to control, then the last hour's
+backfill and its `59 00` end marker; the app then hangs up. The app's session holds the slot
+of the display it rides, so the sensor follows its grid. A client that authenticates itself is
+served as above.
+
+A Bluetooth link cannot say which device it is on, so the first observer in a window is taken
+for the phone's Dexcom app and a second for the watch's, unless a client that authenticates
+itself holds the watch's key. In the Simulator transport each connect names its app, and a
+watch app rides the watch's display. The app also connects once for each reading there: an app
+that registered for connection events (G7SensorKit's ride-only mode, which joins the Dexcom
+app's link instead of connecting itself) hears a connection event, with the sensor's name, and
+joins.
 
 ### What the sensor model provides
 

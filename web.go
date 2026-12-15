@@ -115,6 +115,8 @@ const indexHTML = `<!doctype html>
     <h2>Display slots</h2>
     <table><thead><tr><th>Type</th><th>Held</th><th>Last seen</th><th>Misses</th></tr></thead>
     <tbody id="slots"><tr><td colspan="4" class="muted">none yet</td></tr></tbody></table>
+    <div style="margin-top:14px"><label><input type="checkbox" id="dexcomApp"> Dexcom-app mode</label></div>
+    <div class="muted" style="margin-top:6px">A simulated Dexcom app shares each link: a client that only listens (Loop with the Dexcom app on the phone) gets readings without the code. It tells every phone in range that a Dexcom app authenticated, so keep phones that must not adopt this sensor away. From the next connection; off again after a restart unless started with -dexcom-app.</div>
     <div style="margin-top:14px"><button class="danger" id="forget">Forget all keys</button></div>
     <div class="muted" style="margin-top:6px">Drops every display's key, so the next connection pairs again.</div>
   </div>
@@ -195,6 +197,7 @@ async function applyGlucose(){
 document.getElementById('applyGlucose').onclick = applyGlucose;
 document.getElementById('algostate').onchange = ()=>{ touched=true; updateApply(); };
 document.getElementById('forget').onclick = async()=>{ await fetch('/forget',{method:'POST'}); refresh(); };
+document.getElementById('dexcomApp').onchange = async e=>{ await fetch('/dexcom-app',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:e.target.checked})}); refresh(); };
 
 async function refresh(){
   let s; try { s = await (await fetch('/status')).json(); } catch(e){ return; }
@@ -229,6 +232,7 @@ async function refresh(){
   tb.innerHTML = keys.length ? keys.map(k=>{const sl=s.slots[k];
     return '<tr><td>'+(TYPE[k]||k)+'</td><td>'+(sl.held?'yes':'no')+'</td><td>'+ago(sl.lastSeen)+'</td><td>'+sl.misses+'</td></tr>';}).join('')
     : '<tr><td colspan="4" class="muted">none yet</td></tr>';
+  document.getElementById('dexcomApp').checked = !!s.dexcomApp;
 }
 const PRESET = {10:{lifetime:240, warmup:27}, 15:{lifetime:360, warmup:62}};
 const field = id=>document.getElementById(id);
