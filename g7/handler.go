@@ -19,7 +19,11 @@ const (
 	handshakeTimeout = 65 * time.Second // outlasts the client's own 60 s pairing deadline
 	sessionIdle      = 6 * time.Second  // close once the client stops asking
 	certMTU          = 20               // the certificate characteristic streams in 20-byte chunks
+	defaultKeepAlive = 30 * time.Second // a keep-alive that names no time
 )
+
+// keepAliveGrace is how long past the keep-alive a real G7 hangs up (about 1 s).
+var keepAliveGrace = time.Second
 
 type inMsg struct {
 	char       Char
@@ -45,6 +49,7 @@ type handler struct {
 	sessionKey  []byte // set once a J-PAKE exchange produces a key on this link
 	displayType byte
 	served      bool
+	holdUntil   time.Time // how long the display's last keep-alive holds the link
 }
 
 func newHandler(sensor *Sensor, link Link, mode AdvertMode) Handler {
@@ -94,14 +99,20 @@ func (h *handler) protocol() {
 		if !ok {
 			return
 		}
-		if !h.challenge(challenge, true) {
+		if _, ok := h.challenge(challenge, true); !ok {
 			return
 		}
 		if !h.certificatePhase() || !h.keyChallenge() || !h.finalize() {
 			return
 		}
 	case opAuthChallengeTx: // a reconnect opens straight with the challenge
-		if !h.challenge(first, false) {
+		bonded, ok := h.challenge(first, false)
+		if !ok {
+			return
+		}
+		// A key with no bond (05 01 02): the display runs the certificate phase and asks to
+		// bond again, as G7SensorKit does after a bond was lost.
+		if !bonded && (!h.certificatePhase() || !h.keyChallenge() || !h.finalize()) {
 			return
 		}
 	default:
@@ -168,17 +179,19 @@ func (h *handler) keyExchange(first []byte) bool {
 
 // MARK: - AES challenge
 
-func (h *handler) challenge(msg []byte, fresh bool) bool {
+// challenge runs the AES challenge and reports whether the client's key was accepted, and
+// whether its display is bonded.
+func (h *handler) challenge(msg []byte, fresh bool) (bonded, ok bool) {
 	if len(msg) < 10 || msg[0] != opAuthChallengeTx {
 		log.Printf("%s: malformed challenge %x", h.link.Addr(), msg)
-		return false
+		return false, false
 	}
 	clientChallenge := msg[1:9]
 	h.displayType = msg[9]
 	now := time.Now()
 
 	if !h.sensor.AdmitDisplay(h.link.Addr(), h.displayType, now, h.mode) {
-		return false
+		return false, false
 	}
 
 	var key, newKey []byte
@@ -203,31 +216,32 @@ func (h *handler) challenge(msg []byte, fresh bool) bool {
 	h.link.Notify(CharAuth, resp)
 	if key == nil {
 		log.Printf("%s: no key for display type %d; client will re-pair", h.link.Addr(), h.displayType)
-		return false
+		return false, false
 	}
 
-	answer, ok := h.waitAuth(handshakeTimeout)
-	if !ok {
-		return false
+	answer, got := h.waitAuth(handshakeTimeout)
+	if !got {
+		return false, false
 	}
 	if len(answer) < 9 || answer[0] != opAuthAnswer {
-		return false
+		return false, false
 	}
 	if !bytes.Equal(answer[1:9], EncryptChallenge(sensorChallenge, key)) {
 		v := h.sensor.Rejected(verdictMismatch)
 		h.link.Notify(CharAuth, []byte{opAuthStatus, v.Status, v.Detail})
 		log.Printf("%s: challenge answer did not match", h.link.Addr())
-		return false
+		return false, false
 	}
 
 	v := h.sensor.Authenticated(h.link.Addr(), h.displayType, newKey, now)
 	h.link.Notify(CharAuth, []byte{opAuthStatus, v.Status, v.Detail})
 	if v.Status != 0x01 {
 		log.Printf("%s: refused (status %02x detail %02x)", h.link.Addr(), v.Status, v.Detail)
-		return false
+		return false, false
 	}
-	log.Printf("%s: authenticated as display type %d", h.link.Addr(), h.displayType)
-	return true
+	bonded = v == verdictBonded
+	log.Printf("%s: authenticated as display type %d (bonded: %v)", h.link.Addr(), h.displayType, bonded)
+	return bonded, true
 }
 
 // MARK: - Certificate exchange (fresh pairing only)
@@ -308,22 +322,50 @@ func (h *handler) keyChallenge() bool {
 
 // MARK: - Finalize
 
+// finalize answers the display's keep-alive (06 xx) and its bond request (07).
+//
+// The display may write the keep-alive more than once before it asks to bond: Dexcom's watch
+// app, woken in the background by a new sensor, writes 06 FA, posts a notification asking the
+// person to open the app, and leaves the link idle (34 s in one capture) until the tap; then it
+// writes 06 1E and 07 with the app in front, where the system shows its Pair prompt.
+// G7SensorKit writes 06 1E and 07 at once.
+//
+// The byte after 06 is taken as the seconds the sensor holds the link (0x1E = 30, 0xFA = 250).
+// That is inferred, not proven: it fits the idle link above and captures where an unanswered
+// Pair prompt after 06 1E ended about 31 s later.
 func (h *handler) finalize() bool {
-	msg, ok := h.waitAuth(handshakeTimeout)
-	if !ok || len(msg) == 0 || msg[0] != opFinalize {
-		return false
+	wait := handshakeTimeout
+	for {
+		msg, ok := h.waitAuth(wait)
+		if !ok || len(msg) == 0 {
+			if h.holdUntil != (time.Time{}) && !h.gone() {
+				log.Printf("%s: no bond request before the keep-alive ran out; hanging up", h.link.Addr())
+			}
+			return false
+		}
+		switch msg[0] {
+		case opFinalize:
+			hold := defaultKeepAlive
+			if len(msg) >= 2 && msg[1] != 0 {
+				hold = time.Duration(msg[1]) * time.Second
+			}
+			h.holdUntil = time.Now().Add(hold + keepAliveGrace)
+			wait = hold + keepAliveGrace
+			h.link.Notify(CharAuth, []byte{opFinalize, 0x00})
+			log.Printf("%s: keep-alive %x: holding the link %v for the bond request", h.link.Addr(), msg, hold)
+		case opBondRequest:
+			if h.holdUntil == (time.Time{}) {
+				return false // a bond request with no keep-alive before it
+			}
+			h.link.Notify(CharAuth, []byte{opBondRequest, 0x00})
+			log.Printf("%s: paired; bond requested", h.link.Addr())
+			// A real G7 sends its Bluetooth security request now and 08 01 once the link is encrypted.
+			return h.bond()
+		default:
+			log.Printf("%s: expected the keep-alive or the bond request, got %x", h.link.Addr(), msg)
+			return false
+		}
 	}
-	h.link.Notify(CharAuth, []byte{opFinalize, 0x1E})
-
-	msg, ok = h.waitAuth(handshakeTimeout)
-	if !ok || len(msg) == 0 || msg[0] != opBondRequest {
-		return false
-	}
-	h.link.Notify(CharAuth, []byte{opBondRequest, 0x00})
-	// The sensor confirms the bond; the client treats this as optional.
-	h.link.Notify(CharAuth, []byte{opBondConfirmed, 0x00})
-	log.Printf("%s: paired", h.link.Addr())
-	return true
 }
 
 // MARK: - Session
@@ -394,6 +436,15 @@ func (h *handler) handleControl(msg []byte) {
 
 	default:
 		log.Printf("%s: unhandled control opcode %02x", h.link.Addr(), msg[0])
+	}
+}
+
+func (h *handler) gone() bool {
+	select {
+	case <-h.done:
+		return true
+	default:
+		return false
 	}
 }
 
