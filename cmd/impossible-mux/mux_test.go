@@ -635,3 +635,227 @@ func TestAConnectionEventReachesTheListeningApps(t *testing.T) {
 	sensor.send(map[string]interface{}{"type": "connectionEvent", "id": "SENSOR", "event": 1})
 	watch.quiet()
 }
+
+// With a connect delay, the provider hears an app's connect only after it, as a radio takes time
+// to bring a link up; a cancel within the delay ends the connect before the provider hears it.
+func TestAConnectWaitsOutTheDelay(t *testing.T) {
+	dir, err := ioutil.TempDir("/tmp", "mux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	podPath, appPath := filepath.Join(dir, "pod.sock"), filepath.Join(dir, "app.sock")
+	pods := listen(t, podPath)
+	l, err := net.Listen("unix", appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	m := newMux([]string{podPath}, &fakeSuspender{})
+	m.connectDelay = 300 * time.Millisecond
+	go func() {
+		c, err := l.Accept()
+		if err == nil {
+			m.serve(c)
+		}
+	}()
+	conn, err := net.Dial("unix", appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := newEnd(t, conn)
+	pod := accepted(t, pods)
+	app.send(map[string]interface{}{"type": "hello", "bundleId": "org.loopkit.Loop", "pid": 1})
+	pod.expect("hello")
+	app.send(map[string]interface{}{"type": "scan"})
+	pod.expect("scan")
+	pod.send(map[string]interface{}{"type": "didDiscover", "id": "POD"})
+	app.expect("didDiscover")
+
+	sent := time.Now()
+	app.send(map[string]interface{}{"type": "connect", "id": "POD"})
+	pod.expect("connect")
+	if waited := time.Since(sent); waited < 250*time.Millisecond {
+		t.Fatalf("the provider heard the connect after %v, want the 300 ms delay", waited)
+	}
+
+	pod.send(map[string]interface{}{"type": "didDisconnect", "id": "POD"})
+	app.expect("didDisconnect")
+	app.send(map[string]interface{}{"type": "connect", "id": "POD"})
+	app.send(map[string]interface{}{"type": "cancel", "id": "POD"})
+	time.Sleep(400 * time.Millisecond)
+	for {
+		got := pod.expect("cancel")
+		if got != nil {
+			break
+		}
+	}
+	pod.quiet()
+}
+
+// A second connect from the same app while its first is still held by the delay, to a peripheral no
+// provider has claimed yet (retrieved by the app after a restart), reaches the provider: it is not
+// refused as an unknown peripheral.
+func TestARepeatedConnectWithinTheDelayIsNotRefused(t *testing.T) {
+	dir, err := ioutil.TempDir("/tmp", "mux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	podPath, appPath := filepath.Join(dir, "pod.sock"), filepath.Join(dir, "app.sock")
+	pods := listen(t, podPath)
+	l, err := net.Listen("unix", appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	m := newMux([]string{podPath}, &fakeSuspender{})
+	m.connectDelay = 300 * time.Millisecond
+	go func() {
+		c, err := l.Accept()
+		if err == nil {
+			m.serve(c)
+		}
+	}()
+	conn, err := net.Dial("unix", appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := newEnd(t, conn)
+	pod := accepted(t, pods)
+	app.send(map[string]interface{}{"type": "hello", "bundleId": "org.loopkit.Loop", "pid": 1})
+	pod.expect("hello")
+
+	app.send(map[string]interface{}{"type": "connect", "id": "POD"})
+	time.Sleep(100 * time.Millisecond)
+	app.send(map[string]interface{}{"type": "connect", "id": "POD"})
+	app.quiet()
+	pod.expect("connect")
+}
+
+// A vanished connect: the provider is told to cancel, the app hears nothing, and the next connect
+// from the app goes through as usual.
+func TestAVanishedConnectIsCancelledWithoutTellingTheApp(t *testing.T) {
+	dir, err := ioutil.TempDir("/tmp", "mux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	g7Path, appPath := filepath.Join(dir, "g7.sock"), filepath.Join(dir, "app.sock")
+	g7s := listen(t, g7Path)
+	l, err := net.Listen("unix", appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	m := newMux([]string{g7Path}, nil)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go m.serve(c)
+		}
+	}()
+	conn, err := net.Dial("unix", appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch := newEnd(t, conn)
+	g7 := accepted(t, g7s)
+	watch.send(map[string]interface{}{"type": "hello", "bundleId": "org.loopkit.Loop.watchkitapp", "pid": 2})
+	g7.expect("hello")
+
+	watch.send(map[string]interface{}{"type": "connect", "id": "G7"})
+	g7.expect("connect")
+
+	if n, err := m.vanish("org.loopkit.Loop.watchkitapp"); err != nil || n != 1 {
+		t.Fatalf("vanish dropped %d (%v), want 1", n, err)
+	}
+	g7.expect("cancel")
+	g7.send(map[string]interface{}{"type": "didDisconnect", "id": "G7"})
+	watch.quiet() // the app hears nothing
+
+	watch.send(map[string]interface{}{"type": "connect", "id": "G7"})
+	g7.expect("connect")
+	g7.send(map[string]interface{}{"type": "didConnect", "id": "G7"})
+	watch.expect("didConnect")
+
+	if _, err := m.vanish(""); err == nil {
+		t.Fatal("vanish with no app should be refused")
+	}
+}
+
+// Bluetooth switched off in an app: it reads powered off and its link drops; the other app keeps
+// its own. Back on, it reads powered on and its connect goes through.
+func TestPowerOffInOneApp(t *testing.T) {
+	dir, err := ioutil.TempDir("/tmp", "mux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	podPath, appPath := filepath.Join(dir, "pod.sock"), filepath.Join(dir, "app.sock")
+	pods := listen(t, podPath)
+	l, err := net.Listen("unix", appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	m := newMux([]string{podPath}, nil)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go m.serve(c)
+		}
+	}()
+	dial := func() *end {
+		conn, err := net.Dial("unix", appPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return newEnd(t, conn)
+	}
+	phone := dial()
+	pod := accepted(t, pods)
+	phone.send(map[string]interface{}{"type": "hello", "bundleId": "phone", "pid": 1})
+	pod.expect("hello")
+	watch := dial()
+	watch.send(map[string]interface{}{"type": "hello", "bundleId": "watch", "pid": 2})
+	phone.send(map[string]interface{}{"type": "connect", "id": "POD"})
+	pod.expect("connect")
+	pod.send(map[string]interface{}{"type": "didConnect", "id": "POD"})
+	phone.expect("didConnect")
+
+	if err := m.setPower("phone", false); err != nil {
+		t.Fatal(err)
+	}
+	phone.expect("didDisconnect")
+	if msg := phone.expect("powerState"); msg["on"] != false {
+		t.Fatalf("power state %v, want off", msg)
+	}
+	pod.expect("cancel")
+	pod.send(map[string]interface{}{"type": "didDisconnect", "id": "POD"})
+	watch.quiet()
+
+	// Off, the phone's connect waits.
+	phone.send(map[string]interface{}{"type": "connect", "id": "POD"})
+	pod.quiet()
+
+	if err := m.setPower("phone", true); err != nil {
+		t.Fatal(err)
+	}
+	if msg := phone.expect("powerState"); msg["on"] != true {
+		t.Fatalf("power state %v, want on", msg)
+	}
+	pod.expect("connect")
+	pod.send(map[string]interface{}{"type": "didConnect", "id": "POD"})
+	phone.expect("didConnect")
+
+	if err := m.setPower("", false); err == nil {
+		t.Fatal("power with no app should be refused")
+	}
+}
