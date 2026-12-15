@@ -40,10 +40,14 @@ type SimRadio struct {
 	scanning bool
 	pending  bool   // the app asked to connect; held until the sensor advertises
 	central  string // the address the pending connect comes from
-	link     *simLink
-	mode     g7.AdvertMode
-	tried    time.Time // last attempt to bring up a pending connection
-	startAt  time.Time // a pending connect's start delay ends
+	app      string // the app the pending connect comes from
+
+	connEvents bool // the app listens for connection events (another app's link coming up)
+	appWindow  int  // the reading the simulated Dexcom app last connected for
+	link       *simLink
+	mode       g7.AdvertMode
+	tried      time.Time // last attempt to bring up a pending connection
+	startAt    time.Time // a pending connect's start delay ends
 
 	missedWakes int // readings advertised with nothing lodged to wake the app
 	failedLinks []time.Time
@@ -175,7 +179,7 @@ func NewSimRadio(sensor *g7.Sensor, path string) (*SimRadio, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &SimRadio{sensor: sensor, path: path, listener: l, id: peripheralID(sensor.Serial())}
+	r := &SimRadio{sensor: sensor, path: path, listener: l, id: peripheralID(sensor.Serial()), appWindow: -1}
 	log.Printf("serving the iOS Simulator on %s as peripheral %s", path, r.id)
 	go r.accept()
 	return r, nil
@@ -377,9 +381,9 @@ func (r *SimRadio) handle(c *simClient, msg map[string]interface{}) {
 			r.pending = true
 			// A mux serving several apps names the one asking, so each app is
 			// its own central to the sensor, as a phone and a watch are.
-			r.central = c.addr
+			r.central, r.app = c.addr, c.bundle
 			if app := str(msg, "central"); app != "" {
-				r.central = centralAddr(app)
+				r.central, r.app = centralAddr(app), app
 			}
 			r.tried = time.Time{}
 			r.startAt = time.Now().Add(startDelay(msg))
@@ -434,6 +438,9 @@ func (r *SimRadio) handle(c *simClient, msg map[string]interface{}) {
 	case "readRSSI":
 		c.send(map[string]interface{}{"type": "didReadRSSI", "id": id, "rssi": -60, "error": ""})
 	case "registerForConnectionEvents":
+		r.mu.Lock()
+		r.connEvents = true
+		r.mu.Unlock()
 	case "setMockConfiguration":
 		c.send(map[string]interface{}{"type": "didSetMockConfiguration", "ok": false,
 			"error": "g7sim serves its own sensor and takes no mock configuration"})
@@ -557,7 +564,7 @@ func (r *SimRadio) setNotify(c *simClient, msg map[string]interface{}) {
 // bluetoothd retries it.
 func (r *SimRadio) tryConnect(now time.Time) {
 	r.mu.Lock()
-	c, mode, addr := r.client, r.mode, r.central
+	c, mode, addr, app := r.client, r.mode, r.central, r.app
 	if !r.pending || c == nil || r.link != nil || mode == g7.AdvertOff || now.Sub(r.tried) < time.Second || now.Before(r.startAt) {
 		r.mu.Unlock()
 		return
@@ -565,7 +572,7 @@ func (r *SimRadio) tryConnect(now time.Time) {
 	r.tried = now
 	r.mu.Unlock()
 	if addr == "" { // a connect restored at relaunch names no app
-		addr = c.addr
+		addr, app = c.addr, c.bundle
 	}
 
 	if answer := r.sensor.LinkOpened(addr, now, mode); answer != g7.LinkAccepted {
@@ -574,7 +581,7 @@ func (r *SimRadio) tryConnect(now time.Time) {
 		}
 		return
 	}
-	l := &simLink{radio: r, client: c, addr: addr, events: make(chan event, 256), notifying: map[g7.Char]string{}}
+	l := &simLink{radio: r, client: c, addr: addr, app: app, events: make(chan event, 256), notifying: map[g7.Char]string{}}
 	r.mu.Lock()
 	if r.client != c || !r.pending {
 		r.mu.Unlock()
@@ -615,7 +622,7 @@ func (r *SimRadio) Run() {
 		r.mu.Lock()
 		changed := mode != r.mode
 		r.mode = mode
-		c, scanning := r.client, r.scanning
+		c, scanning, connEvents := r.client, r.scanning, r.connEvents
 		missed := 0
 		var relaunch *heldRequests
 		if changed {
@@ -641,6 +648,13 @@ func (r *SimRadio) Run() {
 			if mode == g7.AdvertFull && scanning && c != nil {
 				r.discovered(c)
 			}
+		}
+		// The Dexcom app connects once for each reading: an app listening for connection events
+		// hears the link come up, and may join it.
+		if w := r.sensor.Window(); g7.DexcomApp.Load() && connEvents && c != nil && mode != g7.AdvertOff && w >= 0 && w != r.appWindow {
+			r.appWindow = w
+			log.Printf("the Dexcom app connects for reading %d: connection event to the listening apps", w)
+			c.send(map[string]interface{}{"type": "connectionEvent", "id": r.id, "event": 1, "name": r.sensor.Name()})
 		}
 		r.tryConnect(now)
 	}
@@ -680,6 +694,7 @@ type simLink struct {
 	radio   *SimRadio
 	client  *simClient
 	addr    string
+	app     string // the app at the other end, as the mux names it
 	events  chan event
 	handler g7.Handler
 
@@ -689,6 +704,14 @@ type simLink struct {
 }
 
 func (l *simLink) Addr() string { return l.addr }
+
+// AppDisplay is the Dexcom app the link rides: the watch's for a watch app, else the phone's.
+func (l *simLink) AppDisplay() byte {
+	if strings.Contains(strings.ToLower(l.app), "watch") {
+		return g7.DisplayWatch
+	}
+	return g7.DisplayPhone
+}
 
 func (l *simLink) Notify(c g7.Char, b []byte) error {
 	l.mu.Lock()
