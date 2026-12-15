@@ -280,6 +280,10 @@ func TestBondedOncePaired(t *testing.T) {
 		t.Fatal("a new sensor is bonded")
 	}
 	s.Authenticated("AA", 2, []byte{1, 2, 3}, now)
+	if s.Bonded() {
+		t.Fatal("bonded on a new key, before the display's system paired")
+	}
+	s.MarkBonded(2)
 	if !s.Bonded() {
 		t.Fatal("not bonded after pairing")
 	}
