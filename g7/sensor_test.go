@@ -288,3 +288,56 @@ func TestBondedOncePaired(t *testing.T) {
 		t.Fatal("still bonded after forgetting")
 	}
 }
+
+func TestMutedDisplayIsRefusedWhileTheOthersCollect(t *testing.T) {
+	s, act := newTestSensor(t)
+	reading := act.Add(2 * time.Hour)
+	s.Tick(at(reading, 3))
+	s.SetMuted(DisplayWatch, true)
+	if s.AdmitDisplay("WW", DisplayWatch, at(reading, 4), AdvertFull) {
+		t.Fatal("a muted watch got in")
+	}
+	if !s.AdmitDisplay("PP", DisplayPhone, at(reading, 4), AdvertFull) {
+		t.Fatal("the phone was refused while only the watch was muted")
+	}
+	s.SetMuted(DisplayWatch, false)
+	if !s.AdmitDisplay("WW", DisplayWatch, at(reading, 5), AdvertFull) {
+		t.Fatal("an unmuted watch was refused")
+	}
+}
+
+// A refused connection still wakes a display, so a muted one must hear nothing: once the phone
+// has its reading the sensor goes quiet, with no extended burst and no minute calls for the watch.
+func TestMutedWatchFindsNothingOnceThePhoneHasItsReading(t *testing.T) {
+	s, act := newTestSensor(t)
+	reading := act.Add(2 * time.Hour)
+	s.state.Slots[DisplayPhone] = &Slot{Key: make([]byte, 16), LastSeen: reading.Add(-5 * time.Minute)}
+	s.state.Slots[DisplayWatch] = &Slot{Key: make([]byte, 16), LastSeen: reading.Add(-5 * time.Minute)}
+	s.SetMuted(DisplayWatch, true)
+
+	s.Tick(at(reading, 3))
+	if s.LinkOpened("PP", at(reading, 3), AdvertFull) != LinkAccepted {
+		t.Fatal("phone refused")
+	}
+	s.Served("PP", DisplayPhone, at(reading, 4))
+	expectModes(t, s, reading, map[float64]AdvertMode{4.5: AdvertOff, 9: AdvertOff, 30: AdvertOff, 61: AdvertOff})
+}
+
+func TestStoppedSensorIsOffTheAir(t *testing.T) {
+	s, start := newTestSensor(t)
+	now := at(start, 1)
+	if s.Tick(now) == AdvertOff {
+		t.Fatal("an unpaired sensor should be advertising")
+	}
+	s.SetStopped(true)
+	if m := s.Tick(now); m != AdvertOff {
+		t.Fatalf("stopped sensor advertises %s", m)
+	}
+	if s.LinkOpened("AA", now, AdvertFull) == LinkAccepted {
+		t.Fatal("stopped sensor admitted a link")
+	}
+	s.SetStopped(false)
+	if s.Tick(now) == AdvertOff || s.LinkOpened("AA", now, AdvertFull) != LinkAccepted {
+		t.Fatal("started again, the sensor should advertise and admit a link")
+	}
+}

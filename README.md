@@ -44,6 +44,7 @@ sudo setcap 'cap_net_raw,cap_net_admin=eip' ./g7sim
 ./g7sim -fresh -code 1234 -serial 123456789012 -days 15
 ./g7sim -fresh -model stelo   # a Stelo (DX01xx); also oneplus (DX02xx), default g7 (DXCMxx)
 ./g7sim -fresh -age 0 -lifetime 36h -warmup 5m   # short session, to exercise warmup and expiry
+./g7sim -fresh -interval 1m   # a reading every minute instead of every five, for faster tests
 ```
 
 `-model` sets the advertised name prefix, the only thing G7SensorKit uses to tell the models
@@ -52,6 +53,10 @@ warmup, algorithm version and maximum lifetime that a real sensor of that kind r
 version reply. `-lifetime` (before the 12-hour grace period) and `-warmup` override the preset's
 lengths. All of these are fixed when a sensor is created; to change them, start a new sensor
 with `-fresh` or from the web UI.
+
+`-interval` puts readings closer together. The sensor's clock stays real time: a reading's time
+is its index times the interval, so a shorter interval means more readings, not a faster clock.
+Keep one interval for a sensor's whole life, since the index is the time elapsed divided by it.
 
 The emulator takes over a whole adapter, so it cannot run beside the pod simulator on one
 adapter; use a USB dongle for the second one and name it with `-hci 1` (the default, `-1`,
@@ -98,7 +103,9 @@ bond belongs to the sensor as a whole, as if one phone were in range; `/forget` 
 
 Open `http://<pi>:8080/` for a control panel: the current reading and state, the
 glucose model (fixed / sine / random walk), a dropdown to make the sensor report any
-algorithm state or error, the display slots, and a button to forget all keys. **Start a new
+algorithm state or error, the display slots, a button to forget all keys, one to mute the
+watch (it is refused every reading, as if out of range, while the phone still collects) and one
+to stop the sensor (off the air until started again; readings go on). **Start a new
 sensor** replaces the sensor with one built from the form (model, preset, lifetime, warmup,
 activation age, code, serial; blanks pick defaults): the emulator saves it over the state file
 and re-executes itself, so the new sensor comes up exactly as from a fresh launch, with its own
@@ -116,6 +123,8 @@ curl -s -XPOST rpi:8080/glucose -d '{"kind":"sine","value":120,"amplitude":50,"p
 curl -s -XPOST rpi:8080/glucose -d '{"kind":"walk","value":140}'
 curl -s -XPOST rpi:8080/glucose -d '{"kind":"fixed","value":120,"algorithmState":18}'
 curl -s -XPOST rpi:8080/forget          # drop every display's key
+curl -s -XPOST rpi:8080/mute -d '{"displayType":3,"muted":true}'   # the watch misses readings
+curl -s -XPOST rpi:8080/stop -d '{"stopped":true}'                 # off the air; false to start
 curl -s -XPOST rpi:8080/new -d '{"model":"stelo","code":"1234","ageMinutes":0}'   # new sensor, then restart
 ```
 
