@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"log"
+	"sort"
 	"sync"
 	"time"
 )
@@ -119,6 +120,9 @@ type Sensor struct {
 	lockedUntil time.Time
 
 	linksOpened, controlRefusals, pairingRefusals int
+
+	muted   map[byte]bool // display types refused every reading, as if out of range; not saved
+	stopped bool          // off the air: no advertising, no links; not saved
 }
 
 func NewSensor(state *State, path string, timing Timing) *Sensor {
@@ -130,6 +134,7 @@ func NewSensor(state *State, path string, timing Timing) *Sensor {
 		state:   state,
 		path:    path,
 		glucose: NewGlucoseModel(state),
+		muted:   map[byte]bool{},
 	}
 	s.fillReadings(time.Now())
 	return s
@@ -203,7 +208,7 @@ func (s *Sensor) Tick(now time.Time) AdvertMode {
 			servedAddrs: map[string]bool{},
 		}
 	}
-	if now.Before(s.lockedUntil) {
+	if s.stopped || now.Before(s.lockedUntil) {
 		return AdvertOff
 	}
 
@@ -218,6 +223,11 @@ func (s *Sensor) Tick(now time.Time) AdvertMode {
 	if now.Before(w.start) {
 		// Between the reading and its first advert, the previous window's
 		// minute calls have ended; nothing on the air.
+		return AdvertOff
+	}
+	// A muted display must hear nothing, as if out of range: a connection it is then refused
+	// still wakes it. So once the phone has its reading the sensor goes quiet.
+	if len(s.muted) > 0 && w.servedTypes[DisplayPhone] {
 		return AdvertOff
 	}
 	if now.Before(s.burstEnd(now)) {
@@ -266,7 +276,7 @@ func (s *Sensor) burstEnd(now time.Time) time.Time {
 	}
 	missing, extended := false, false
 	for typ, slot := range s.state.Slots {
-		if s.isHeld(slot, now) && !w.servedTypes[typ] {
+		if s.isHeld(slot, now) && !w.servedTypes[typ] && !s.muted[typ] {
 			missing = true
 			if slot.Misses < t.ExtendedWindows {
 				extended = true
@@ -349,7 +359,7 @@ func (s *Sensor) LinkOpened(addr string, now time.Time, mode AdvertMode) LinkAns
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.linksOpened++
-	if s.win == nil {
+	if s.win == nil || s.stopped {
 		return LinkUnanswered
 	}
 	if s.win.servedAddrs[addr] {
@@ -382,6 +392,10 @@ func (s *Sensor) LinkClosed(now time.Time) {
 func (s *Sensor) AdmitDisplay(addr string, displayType byte, now time.Time, mode AdvertMode) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.muted[displayType] {
+		log.Printf("%s: display type %d is muted; dropping", addr, displayType)
+		return false
+	}
 	if s.win != nil && s.win.servedTypes[displayType] {
 		log.Printf("%s: display type %d already collected reading %d; dropping", addr, displayType, s.win.index)
 		return false
@@ -524,8 +538,8 @@ func (s *Sensor) Status() map[string]interface{} {
 		"name": s.Name(), "serial": s.state.Serial, "code": s.state.Code,
 		"model": s.Model(), "days": s.state.Days,
 		"lifetimeHours": s.state.Lifetime().Hours(), "warmupMinutes": s.state.Warmup.Minutes(),
-		"activation": s.state.Activation, "slots": slots,
-		"glucoseMode": s.glucose.Describe(),
+		"activation": s.state.Activation, "slots": slots, "muted": s.mutedTypes(),
+		"glucoseMode": s.glucose.Describe(), "stopped": s.stopped,
 		"bond": map[string]interface{}{
 			"bonded": len(s.state.Slots) > 0, "controlRefusals": s.controlRefusals,
 			"pairingRefusals": s.pairingRefusals, "linksOpened": s.linksOpened,
@@ -553,6 +567,44 @@ func (s *Sensor) SetGlucoseMode(m GlucoseMode) {
 	s.glucose.SetMode(m)
 	s.state.Glucose = m
 	s.save()
+}
+
+// SetMuted refuses (or again admits) one display type, so it misses readings while the others
+// collect them: the sensor stops advertising once the phone has its reading, and never extends a
+// window for a muted display. Lasts until the emulator restarts.
+func (s *Sensor) SetMuted(displayType byte, muted bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if muted {
+		s.muted[displayType] = true
+	} else {
+		delete(s.muted, displayType)
+	}
+}
+
+func (s *Sensor) mutedTypes() []int {
+	out := []int{}
+	for t := range s.muted {
+		out = append(out, int(t))
+	}
+	sort.Ints(out)
+	return out
+}
+
+// SetStopped takes the sensor off the air (or puts it back): no advertising and no new links,
+// and the transports drop the open ones, so no display hears it, as if it were out of range of
+// everything. Readings go on being made, so a display gets backfill once it is back. Lasts until
+// started again or the emulator restarts.
+func (s *Sensor) SetStopped(stopped bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = stopped
+}
+
+func (s *Sensor) Stopped() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopped
 }
 
 // Bonded reports whether a display has paired. A real G7 bonds with the
