@@ -57,6 +57,14 @@ type conn struct {
 	smpc       chan []byte
 	smu        sync.Mutex
 	smpHandler func(pdu []byte)
+
+	// Encryption (encrypt.go), guarded by smu.
+	keyHandler func() []byte
+	encHandler func(on bool)
+	encrypted  bool
+
+	peer       [6]byte
+	peerRandom bool
 }
 
 // The fixed L2CAP channels of an LE link.

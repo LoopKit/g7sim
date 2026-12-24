@@ -77,6 +77,9 @@ func newHandler(sensor *Sensor, link Link, mode AdvertMode) Handler {
 		done:       make(chan struct{}),
 		finished:   make(chan struct{}),
 	}
+	if l, ok := link.(EncryptingLink); ok {
+		answerKeyRequests(sensor, l)
+	}
 	go func() {
 		defer h.link.Close()
 		defer close(h.finished)
@@ -260,6 +263,13 @@ func (h *handler) challenge(msg []byte, fresh bool) (bonded, ok bool) {
 	}
 
 	v := h.sensor.Authenticated(h.link.Addr(), h.displayType, newKey, now)
+	if h.sensor.BondMode() == BondPair && v.Status == 0x01 {
+		v = verdictNotBonded
+		if l, ok := h.link.(EncryptingLink); ok && l.Encrypted() && !fresh {
+			v = verdictBonded
+			h.sensor.MarkBonded(h.displayType)
+		}
+	}
 	h.link.Notify(CharAuth, []byte{opAuthStatus, v.Status, v.Detail})
 	if v.Status != 0x01 {
 		log.Printf("%s: refused (status %02x detail %02x)", h.link.Addr(), v.Status, v.Detail)

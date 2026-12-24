@@ -88,6 +88,22 @@ func (c *central) HandleSMP(f func(pdu []byte)) {
 	}
 }
 
+// EncryptionControl is implemented by a Central whose controller can encrypt
+// the link with a key the server holds (linux/encrypt.go).
+type EncryptionControl interface {
+	// PeerAddress is the central's address, least significant byte first.
+	PeerAddress() (addr [6]byte, random bool)
+	SetKeyHandler(f func() []byte)
+	SetEncryptionHandler(f func(on bool))
+	Encrypted() bool
+}
+
+// Encryption is the link's encryption control, nil if it has none.
+func (c *central) Encryption() EncryptionControl {
+	e, _ := c.l2conn.(EncryptionControl)
+	return e
+}
+
 func (c *central) loop() {
 	for {
 		// L2CAP implementations shall support a minimum MTU size of 48 bytes.

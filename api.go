@@ -22,8 +22,9 @@ import (
 //	               unmuted or restarted
 //	POST /stop     {"stopped":true}  off the air: no advertising, every link dropped, as if
 //	                                 out of range of everything; false, or a restart, puts it back
-//	POST /bond     {"mode":"ask"}   the display's Bluetooth bond: off, refuse, ask or
-//	                                request (a real Security Request; Bluetooth adapter only)
+//	POST /bond     {"mode":"ask"}   the display's Bluetooth bond: off, refuse, ask,
+//	                                request (a real Security Request) or pair (real
+//	                                pairing and encryption); both Bluetooth adapter only
 //	               {"accept":3}     tap Pair on that display's prompt (0: any showing)
 //	               {"forget":3}     that display forgets the sensor in its Bluetooth
 //	                                settings: it must bond again before it gets glucose

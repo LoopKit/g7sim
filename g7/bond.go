@@ -31,11 +31,13 @@ import (
 // A display that has bonded makes the sensor bonded as a whole, as phones rotate their
 // addresses; a new key does not until its display bonds.
 //
-// This emulator cannot pair, so three levels play the display's system's part: BondInstant bonds
+// Three levels play the display's system's part: BondInstant bonds
 // at once (unattended test runs), BondRefuse is the system refusing, and BondAsk holds the link
 // for an operator's Pair, as a person must tap it on the device. BondRequest leaves the part to
 // the real system: it sends the sensor's Security Request (smp.go), over a Bluetooth adapter
-// only. A client can also hold its own bond request until its app is in front (see finalize).
+// only. BondPair does the same and then completes the pairing (smppair.go): the link is
+// encrypted, the bond is stored, and a link counts as bonded only when it is encrypted.
+// A client can also hold its own bond request until its app is in front (see finalize).
 
 type BondMode int
 
@@ -44,9 +46,10 @@ const (
 	BondRefuse                  // the display's system refuses: hang up, no glucose
 	BondAsk                     // wait for an operator's Pair, then bond; hang up if none comes
 	BondRequest                 // send a real Security Request: the display's own system refuses, or shows its Pair prompt
+	BondPair                    // as BondRequest, then pair for real: keys, a stored bond, encrypted reconnects
 )
 
-var bondModeNames = [...]string{"off", "refuse", "ask", "request"}
+var bondModeNames = [...]string{"off", "refuse", "ask", "request", "pair"}
 
 func (m BondMode) String() string {
 	if int(m) < len(bondModeNames) {
@@ -55,14 +58,14 @@ func (m BondMode) String() string {
 	return fmt.Sprint(int(m))
 }
 
-// ParseBondMode reads the -bond flag and the API's mode: off, refuse, ask or request.
+// ParseBondMode reads the -bond flag and the API's mode: off, refuse, ask, request or pair.
 func ParseBondMode(s string) (BondMode, error) {
 	for i, n := range bondModeNames {
 		if s == n {
 			return BondMode(i), nil
 		}
 	}
-	return 0, fmt.Errorf("bond mode %q: want off, refuse, ask or request", s)
+	return 0, fmt.Errorf("bond mode %q: want off, refuse, ask, request or pair", s)
 }
 
 // The sensor hangs up 0.2 s after a refused security request. An unanswered Pair prompt lasts as
@@ -99,7 +102,9 @@ func (s *Sensor) MarkBonded(displayType byte) {
 }
 
 // ForgetBond is the display forgetting the sensor in its Bluetooth settings: its key still
-// authenticates, but it must bond again before it gets glucose.
+// authenticates, but it must bond again before it gets glucose. A bond made by real pairing is
+// dropped from the sensor's side: the display's system still has its key, and finds at the next
+// connection that the sensor does not (PIN or key missing).
 func (s *Sensor) ForgetBond(displayType byte) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -108,6 +113,7 @@ func (s *Sensor) ForgetBond(displayType byte) bool {
 		return false
 	}
 	slot.Unbonded = true
+	s.dropBonds(displayType)
 	s.save()
 	return true
 }
@@ -181,6 +187,17 @@ func (h *handler) bond() bool {
 			return false
 		}
 
+	case BondPair:
+		link, ok := h.link.(EncryptingLink)
+		if !ok {
+			log.Printf("%s: this link cannot be encrypted, so no pairing; hanging up", h.link.Addr())
+			return false
+		}
+		// Already encrypted: another app on this device made the bond.
+		if !link.Encrypted() && !h.requestPairing(link, &secureConnection{link: link, sensor: h.sensor, displayType: h.displayType}) {
+			return false
+		}
+
 	case BondRequest:
 		security, ok := h.link.(SecurityLink)
 		if !ok {
@@ -188,7 +205,7 @@ func (h *handler) bond() bool {
 			if !h.askForPair() {
 				return false
 			}
-		} else if !h.requestPairing(security) {
+		} else if !h.requestPairing(security, nil) {
 			return false
 		}
 	}
@@ -235,10 +252,13 @@ func (h *handler) askForPair() bool {
 //     as bonded, on a link that is not encrypted;
 //   - nobody answers the prompt, or the system never answers the request: hang up.
 //
-// While the prompt shows, Pair from the page or the API also counts, as at the ask level.
-func (h *handler) requestPairing(security SecurityLink) bool {
+// With sc set the pairing is carried through instead, and only a stored bond on an encrypted
+// link returns true.
+//
+// While the prompt shows, except in a real pairing, Pair from the page or the API also counts, as at the ask level.
+func (h *handler) requestPairing(security SecurityLink, sc *secureConnection) bool {
 	addr, display := h.link.Addr(), h.displayType
-	p, err := requestPairing(security, addr)
+	p, err := requestPairing(security, addr, sc)
 	if err != nil {
 		log.Printf("%s: the Security Request was not sent: %v", addr, err)
 		return false
@@ -270,13 +290,23 @@ func (h *handler) requestPairing(security SecurityLink) bool {
 				h.refusedHangUp()
 				return false
 			case pairingPrompted:
-				if prompt == nil {
+				if sc != nil {
+					log.Printf("%s: display type %d's system should be showing its Pair prompt; waiting %v for Pair there",
+						addr, display, time.Until(h.holdUntil).Round(time.Second))
+				} else if prompt == nil {
 					prompt = h.sensor.requestBond(addr, display, h.holdUntil, true)
 					pairHere = prompt.accepted
 					log.Printf("%s: display type %d's system has the sensor's Pairing Response and should be showing its Pair prompt; waiting %v for Pair there (or POST /bond {\"accept\":%d})",
 						addr, display, time.Until(h.holdUntil).Round(time.Second), display)
 				}
+			case pairingBonded:
+				log.Printf("%s: Bluetooth bond made with display type %d's system; the link is encrypted", addr, display)
+				return true
 			case pairingAccepted:
+				if sc != nil {
+					log.Printf("%s: Pair accepted on display type %d; exchanging keys", addr, display)
+					continue
+				}
 				log.Printf("%s: Pair accepted on display type %d (its system sent its public key); the rest of the pairing was declined, the link stays unencrypted",
 					addr, display)
 				return true
