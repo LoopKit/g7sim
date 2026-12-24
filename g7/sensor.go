@@ -89,6 +89,11 @@ type Slot struct {
 	Key      []byte    `json:"key"`
 	LastSeen time.Time `json:"lastSeen"`
 	Misses   int       `json:"misses"`
+	// Unbonded is a key whose display has no Bluetooth bond with the sensor: its pairing ended
+	// before the display's system paired, or the display forgot the sensor in its Bluetooth
+	// settings. The key still authenticates (verdict 05 01 02) but the sensor serves no glucose
+	// until the display bonds. A state file from before this field reads as bonded.
+	Unbonded bool `json:"unbonded,omitempty"`
 }
 
 type Calibration struct {
@@ -121,6 +126,9 @@ type Sensor struct {
 
 	linksOpened, controlRefusals, pairingRefusals int
 
+	bondMode    BondMode
+	bondPending map[byte]*bondRequest // display types whose system is showing the Pair prompt
+
 	muted   map[byte]bool // display types refused every reading, as if out of range; not saved
 	stopped bool          // off the air: no advertising, no links; not saved
 
@@ -132,12 +140,13 @@ func NewSensor(state *State, path string, timing Timing) *Sensor {
 		state.Identity = NewSensorIdentity(state.Serial)
 	}
 	s := &Sensor{
-		Timing:    timing,
-		state:     state,
-		path:      path,
-		glucose:   NewGlucoseModel(state),
-		muted:     map[byte]bool{},
-		addrTypes: map[string]byte{},
+		Timing:      timing,
+		state:       state,
+		path:        path,
+		glucose:     NewGlucoseModel(state),
+		muted:       map[byte]bool{},
+		bondPending: map[byte]*bondRequest{},
+		addrTypes:   map[string]byte{},
 	}
 	s.fillReadings(time.Now())
 	return s
@@ -453,7 +462,7 @@ type AuthVerdict struct{ Status, Detail byte }
 
 var (
 	verdictBonded         = AuthVerdict{0x01, 0x01}
-	verdictPaired         = AuthVerdict{0x01, 0x00}
+	verdictNotBonded      = AuthVerdict{0x01, 0x02} // authenticated, no Bluetooth bond
 	verdictMismatch       = AuthVerdict{0x02, 0x01}
 	verdictTypeRestricted = AuthVerdict{0x02, 0x02}
 	verdictNoAppKey       = AuthVerdict{0x02, 0x03}
@@ -468,17 +477,21 @@ func (s *Sensor) Authenticated(addr string, displayType byte, newKey []byte, now
 	if newKey != nil {
 		// A completed key exchange means the client has the pairing code and
 		// physical possession, so it takes the slot, replacing any earlier
-		// key for this display type.
-		s.state.Slots[displayType] = &Slot{Key: newKey, LastSeen: now}
+		// key for this display type. A new key has no bond yet: a real G7
+		// answers 05 01 02 and the display's system pairs at the bond request.
+		s.state.Slots[displayType] = &Slot{Key: newKey, LastSeen: now, Unbonded: true}
 		s.rejections = 0
 		s.save()
-		return verdictPaired
+		return verdictNotBonded
 	}
 	if slot == nil {
 		return s.reject(verdictNoAppKey, now)
 	}
 	slot.LastSeen = now
 	s.rejections = 0
+	if slot.Unbonded {
+		return verdictNotBonded
+	}
 	return verdictBonded
 }
 
@@ -579,6 +592,7 @@ func (s *Sensor) Status() map[string]interface{} {
 	for t, slot := range s.state.Slots {
 		slots[fmt.Sprint(t)] = map[string]interface{}{
 			"lastSeen": slot.LastSeen, "held": s.isHeld(slot, now), "misses": slot.Misses,
+			"bonded": !slot.Unbonded,
 		}
 	}
 	out := map[string]interface{}{
@@ -586,9 +600,11 @@ func (s *Sensor) Status() map[string]interface{} {
 		"model": s.Model(), "days": s.state.Days,
 		"lifetimeHours": s.state.Lifetime().Hours(), "warmupMinutes": s.state.Warmup.Minutes(),
 		"activation": s.state.Activation, "slots": slots, "muted": s.mutedTypes(),
-		"glucoseMode": s.glucose.Describe(), "stopped": s.stopped, "dexcomApp": DexcomApp.Load(),
+		"glucoseMode": s.glucose.Describe(), "stopped": s.stopped,
+		"bondMode": s.bondMode.String(), "bondPending": s.pendingBonds(now),
+		"dexcomApp": DexcomApp.Load(),
 		"bond": map[string]interface{}{
-			"bonded": len(s.state.Slots) > 0, "controlRefusals": s.controlRefusals,
+			"bonded": s.bonded(), "controlRefusals": s.controlRefusals,
 			"pairingRefusals": s.pairingRefusals, "linksOpened": s.linksOpened,
 		},
 	}
@@ -654,14 +670,24 @@ func (s *Sensor) Stopped() bool {
 	return s.stopped
 }
 
-// Bonded reports whether a display has paired. A real G7 bonds with the
+// Bonded reports whether a display has bonded. A real G7 bonds with the
 // phone that pairs it, and refuses control notifications on links from an
 // unbonded phone. Phones rotate their addresses, so the bond is modelled
-// for the sensor as a whole, as if one phone were in range.
+// for the sensor as a whole, as if one phone were in range. A key whose
+// display has not bonded yet (05 01 02) is no bond.
 func (s *Sensor) Bonded() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.state.Slots) > 0
+	return s.bonded()
+}
+
+func (s *Sensor) bonded() bool {
+	for _, slot := range s.state.Slots {
+		if !slot.Unbonded {
+			return true
+		}
+	}
+	return false
 }
 
 // NoteControlRefused and NotePairingRefused count what an unbonded phone
