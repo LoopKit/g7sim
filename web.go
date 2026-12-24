@@ -128,6 +128,8 @@ const indexHTML = `<!doctype html>
       At every level the link stays unencrypted: the emulator cannot finish a Bluetooth pairing.</div>
     <div style="margin-top:14px"><button id="muteWatch">Mute the watch</button></div>
     <div class="muted" style="margin-top:6px">A muted display is refused every reading, as if out of range; the others still collect. Ends when unmuted or the emulator restarts.</div>
+    <div style="margin-top:14px"><label><input type="checkbox" id="dexcomApp"> Dexcom-app mode</label></div>
+    <div class="muted" style="margin-top:6px">A simulated Dexcom app shares each link: a client that only listens (Loop with the Dexcom app on the phone) gets readings without the code. It tells every phone in range that a Dexcom app authenticated, so keep phones that must not adopt this sensor away. From the next connection; off again after a restart unless started with -dexcom-app.</div>
     <div style="margin-top:14px"><button class="danger" id="forget">Forget all keys</button></div>
     <div class="muted" style="margin-top:6px">Drops every display's key, so the next connection pairs again.</div>
   </div>
@@ -213,6 +215,7 @@ document.getElementById('muteWatch').onclick = ()=>postJSON('/mute',{displayType
 document.getElementById('stopSensor').onclick = ()=>postJSON('/stop',{stopped:!sensorStopped});
 const postBond = body=>postJSON('/bond',body);
 document.getElementById('bondMode').onchange = e=>postBond({mode:e.target.value});
+document.getElementById('dexcomApp').onchange = e=>postJSON('/dexcom-app',{on:e.target.checked});
 
 async function refresh(){
   let s; try { s = await (await fetch('/status')).json(); } catch(e){ return; }
@@ -257,6 +260,7 @@ async function refresh(){
   document.getElementById('bondPending').innerHTML = (s.bondPending||[]).map(p=>
     (p.onDevice ? 'The '+(TYPE[p.displayType]||p.displayType)+' should be showing its own Pair alert. ' : '')
     +'<button onclick="postBond({accept:'+p.displayType+'})">'+(p.onDevice ? 'Pair from here instead' : 'Pair on the '+(TYPE[p.displayType]||p.displayType))+'</button> <span class="muted">'+p.secondsLeft+' s left</span>').join(' ');
+  document.getElementById('dexcomApp').checked = !!s.dexcomApp;
 }
 const PRESET = {10:{lifetime:240, warmup:27}, 15:{lifetime:360, warmup:62}};
 const field = id=>document.getElementById(id);

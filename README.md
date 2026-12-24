@@ -382,6 +382,26 @@ noise, so the client's own verification fails and it re-pairs with the code. On 
 `session()` answers the control opcodes: `4e` glucose, `59` backfill, `52`/`4a` versions,
 `34`/`32` calibration. It hangs up after `sessionIdle` of quiet.
 
+### A client that only observes (`-dexcom-app`)
+
+Stock G7SensorKit never authenticates: on a phone or a watch it relies on the Dexcom app,
+whose link it shares, and only listens. With `-dexcom-app` (or `POST /dexcom-app {"on":true}`,
+or the checkbox on the page), a simulated Dexcom app shares each link. A client that listens to
+the authentication characteristic without first listening to the certificate one (as
+G7SensorKit does when it authenticates itself) is taken for an observer. It sees `05 01 01`
+(authenticated and bonded), then the reading once it listens to control, then the last hour's
+backfill and its `59 00` end marker; the app then hangs up. The app's session holds the slot
+of the display it rides, so the sensor follows its grid. A client that authenticates itself is
+served as above.
+
+A Bluetooth link cannot say which device it is on, so the first observer in a window is taken
+for the phone's Dexcom app and a second for the watch's, unless a client that authenticates
+itself holds the watch's key. In the Simulator transport each connect names its app, and a
+watch app rides the watch's display. The app also connects once for each reading there: an app
+that registered for connection events (G7SensorKit's ride-only mode, which joins the Dexcom
+app's link instead of connecting itself) hears a connection event, with the sensor's name, and
+joins.
+
 ### What the sensor model provides
 
 | Need | Call |
