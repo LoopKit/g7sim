@@ -44,6 +44,7 @@ sudo setcap 'cap_net_raw,cap_net_admin=eip' ./g7sim
 ./g7sim -fresh -code 1234 -serial 123456789012 -days 15
 ./g7sim -fresh -model stelo   # a Stelo (DX01xx); also oneplus (DX02xx), default g7 (DXCMxx)
 ./g7sim -fresh -age 0 -lifetime 36h -warmup 5m   # short session, to exercise warmup and expiry
+./g7sim -fresh -interval 1m   # a reading every minute instead of every five, for faster tests
 ```
 
 `-model` sets the advertised name prefix, the only thing G7SensorKit uses to tell the models
@@ -52,6 +53,10 @@ warmup, algorithm version and maximum lifetime that a real sensor of that kind r
 version reply. `-lifetime` (before the 12-hour grace period) and `-warmup` override the preset's
 lengths. All of these are fixed when a sensor is created; to change them, start a new sensor
 with `-fresh` or from the web UI.
+
+`-interval` puts readings closer together. The sensor's clock stays real time: a reading's time
+is its index times the interval, so a shorter interval means more readings, not a faster clock.
+Keep one interval for a sensor's whole life, since the index is the time elapsed divided by it.
 
 The emulator takes over a whole adapter, so it cannot run beside the pod simulator on one
 adapter; use a USB dongle for the second one and name it with `-hci 1` (the default, `-1`,
@@ -128,7 +133,9 @@ to open it); the link is held for the seconds the last one names, plus one.
 
 Open `http://<pi>:8080/` for a control panel: the current reading and state, the
 glucose model (fixed / sine / random walk), a dropdown to make the sensor report any
-algorithm state or error, the display slots, and a button to forget all keys. **Start a new
+algorithm state or error, the display slots, a button to forget all keys, one to mute the
+watch (it is refused every reading, as if out of range, while the phone still collects) and one
+to stop the sensor (off the air until started again; readings go on). **Start a new
 sensor** replaces the sensor with one built from the form (model, preset, lifetime, warmup,
 activation age, code, serial; blanks pick defaults): the emulator saves it over the state file
 and re-executes itself, so the new sensor comes up exactly as from a fresh launch, with its own
@@ -146,6 +153,8 @@ curl -s -XPOST rpi:8080/glucose -d '{"kind":"sine","value":120,"amplitude":50,"p
 curl -s -XPOST rpi:8080/glucose -d '{"kind":"walk","value":140}'
 curl -s -XPOST rpi:8080/glucose -d '{"kind":"fixed","value":120,"algorithmState":18}'
 curl -s -XPOST rpi:8080/forget          # drop every display's key
+curl -s -XPOST rpi:8080/mute -d '{"displayType":3,"muted":true}'   # the watch misses readings
+curl -s -XPOST rpi:8080/stop -d '{"stopped":true}'                 # off the air; false to start
 curl -s -XPOST rpi:8080/new -d '{"model":"stelo","code":"1234","ageMinutes":0}'   # new sensor, then restart
 ```
 
@@ -162,7 +171,7 @@ Bluetooth permission, so it runs on any Mac, including a CI virtual machine.
 ```bash
 go build -o g7sim .
 ./g7sim -transport impossible -fresh -code 4321 -serial 7810293746
-simulator/build-impossible.sh        # prints the path of libImpossiBLE.dylib
+simulator/build-impossible.sh        # prints the paths of libImpossiBLE.dylib and libImpossiBLE-watch.dylib
 ```
 
 Loop needs no change to use it: ImpossiBLE is injected at launch.
@@ -204,6 +213,27 @@ Each provider sees the app as its only client. The mux sends the app's session-w
 connect to a peripheral it has not seen (one the app retrieved after a relaunch) goes to all,
 and the one that holds it owns it. A provider that restarts rejoins, and its peripherals
 disconnect from the app meanwhile, as a device that powers off does.
+
+Several apps can share the mux, such as Loop's phone app and its watch app in a paired pair of
+Simulators (inject `libImpossiBLE-watch.dylib` into the watch app). Each provider still sees one
+client. A peripheral has one link, as over the air: the app that holds it talks to it, another
+app's connect waits until the holder lets go, and its other requests are answered as on a
+disconnected peripheral. Each connect names its app, so g7sim treats each app as its own
+display, with its own share of every reading. A connection event (another app's link coming up)
+reaches every app that registered for connection events, as in iOS.
+
+With `-api :8087` an app or a provider can be taken out of range and brought back, for tests
+that need a phone away from its pod or a pod out of reach:
+
+```bash
+curl -X POST 'localhost:8087/range?app=<bundle id>&in=0'   # the app out of range
+curl -X POST 'localhost:8087/range?provider=pod&in=0'      # the pod out of range of every app
+curl 'localhost:8087/range'                                 # what is out of range
+```
+
+A link that goes out of range drops with a timeout, a connect waits, and the peripheral's last
+advertisement is repeated when the app is back. `MUX_TRACE=1` logs each request and event for a
+peripheral with the app that holds it.
 
 For [suspension](#background-wakes-suspension-and-termination), give `-suspend` to the mux
 rather than to g7sim, so every provider's messages wake the app:

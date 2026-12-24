@@ -66,6 +66,8 @@ const indexHTML = `<!doctype html>
       <span class="state" id="statelabel">—</span>
     </div>
     <div class="muted" id="window" style="margin-top:10px"></div>
+    <div style="margin-top:14px"><button class="danger" id="stopSensor">Stop the sensor</button> <span class="state bad hidden" id="stoppedLabel">stopped</span></div>
+    <div class="muted" style="margin-top:6px">Stop: no advertising and every link dropped, so no phone or watch hears the sensor, as if it were out of range. Readings go on being made, so a display catches up once it is started again. Ends at Start or when the emulator restarts.</div>
   </div>
 
   <div class="card">
@@ -113,8 +115,8 @@ const indexHTML = `<!doctype html>
 
   <div class="card">
     <h2>Display slots</h2>
-    <table><thead><tr><th>Type</th><th>Held</th><th>Last seen</th><th>Misses</th><th>Bonded</th></tr></thead>
-    <tbody id="slots"><tr><td colspan="5" class="muted">none yet</td></tr></tbody></table>
+    <table><thead><tr><th>Type</th><th>Held</th><th>Last seen</th><th>Misses</th><th>Muted</th><th>Bonded</th></tr></thead>
+    <tbody id="slots"><tr><td colspan="6" class="muted">none yet</td></tr></tbody></table>
     <div style="margin-top:14px">Bluetooth bond at pairing:
       <select id="bondMode"><option value="off">bonds at once</option><option value="refuse">refused (app not in front)</option><option value="ask">ask: wait for Pair</option><option value="request">request: the device decides</option></select></div>
     <div id="bondPending" style="margin-top:8px"></div>
@@ -124,6 +126,8 @@ const indexHTML = `<!doctype html>
       <b>Ask:</b> you stand in for the device. No alert appears on it; a "Pair" button appears on this page instead. Click it within the time the app's keep-alive gives (about 31 s) and the emulator serves glucose; otherwise it hangs up.<br>
       <b>Request:</b> the closest to a real new sensor, over a Bluetooth adapter only. The emulator sends the sensor's real pairing request and the device decides. App in front: its own Pair alert appears; tap Pair there, and glucose follows. If the device refuses (app not in front), or nobody answers in about 31 s, the emulator hangs up.<br>
       At every level the link stays unencrypted: the emulator cannot finish a Bluetooth pairing.</div>
+    <div style="margin-top:14px"><button id="muteWatch">Mute the watch</button></div>
+    <div class="muted" style="margin-top:6px">A muted display is refused every reading, as if out of range; the others still collect. Ends when unmuted or the emulator restarts.</div>
     <div style="margin-top:14px"><button class="danger" id="forget">Forget all keys</button></div>
     <div class="muted" style="margin-top:6px">Drops every display's key, so the next connection pairs again.</div>
   </div>
@@ -157,7 +161,7 @@ const indexHTML = `<!doctype html>
 const TYPE = {1:"medical",2:"phone",3:"watch",4:"receiver",5:"pump"};
 const STATE = {2:["warmup","warn"],3:["excess noise","warn"],6:["ok","ok"],7:["needs calibration","warn"],
   15:["session expired","bad"],18:["temporary issue","warn"],24:["expired","bad"],25:["sensor failed","bad"],1:["stopped","bad"]};
-let kind = "sine", touched = false, serverMode = {};
+let kind = "sine", touched = false, serverMode = {}, watchMuted = false, sensorStopped = false;
 
 function formDirty(){
   const v=+document.getElementById('value').value, st=+document.getElementById('algostate').value;
@@ -204,7 +208,10 @@ async function applyGlucose(){
 document.getElementById('applyGlucose').onclick = applyGlucose;
 document.getElementById('algostate').onchange = ()=>{ touched=true; updateApply(); };
 document.getElementById('forget').onclick = async()=>{ await fetch('/forget',{method:'POST'}); refresh(); };
-const postBond = async body=>{ await fetch('/bond',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); refresh(); };
+const postJSON = async (path, body)=>{ await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); refresh(); };
+document.getElementById('muteWatch').onclick = ()=>postJSON('/mute',{displayType:3,muted:!watchMuted});
+document.getElementById('stopSensor').onclick = ()=>postJSON('/stop',{stopped:!sensorStopped});
+const postBond = body=>postJSON('/bond',body);
 document.getElementById('bondMode').onchange = e=>postBond({mode:e.target.value});
 
 async function refresh(){
@@ -236,11 +243,16 @@ async function refresh(){
     if(g.periodMinutes!=null) document.getElementById('period').value=g.periodMinutes;
     document.getElementById('algostate').value = g.algorithmState||0; }
   updateApply();
+  sensorStopped = !!s.stopped;
+  document.getElementById('stopSensor').textContent = sensorStopped ? 'Start the sensor' : 'Stop the sensor';
+  document.getElementById('stoppedLabel').classList.toggle('hidden', !sensorStopped);
+  const muted = s.muted||[]; watchMuted = muted.includes(3);
+  document.getElementById('muteWatch').textContent = watchMuted ? 'Unmute the watch' : 'Mute the watch';
   const tb = document.getElementById('slots'); const keys = Object.keys(s.slots||{});
   tb.innerHTML = keys.length ? keys.map(k=>{const sl=s.slots[k];
-    return '<tr><td>'+(TYPE[k]||k)+'</td><td>'+(sl.held?'yes':'no')+'</td><td>'+ago(sl.lastSeen)+'</td><td>'+sl.misses+'</td>'
+    return '<tr><td>'+(TYPE[k]||k)+'</td><td>'+(sl.held?'yes':'no')+'</td><td>'+ago(sl.lastSeen)+'</td><td>'+sl.misses+'</td><td>'+(muted.includes(+k)?'yes':'no')+'</td>'
       +'<td>'+(sl.bonded?'yes <button onclick="postBond({forget:'+k+'})">Forget bond</button>':'no')+'</td></tr>';}).join('')
-    : '<tr><td colspan="5" class="muted">none yet</td></tr>';
+    : '<tr><td colspan="6" class="muted">none yet</td></tr>';
   const bm = document.getElementById('bondMode'); if(document.activeElement!==bm) bm.value = s.bondMode||'off';
   document.getElementById('bondPending').innerHTML = (s.bondPending||[]).map(p=>
     (p.onDevice ? 'The '+(TYPE[p.displayType]||p.displayType)+' should be showing its own Pair alert. ' : '')

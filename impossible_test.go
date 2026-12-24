@@ -170,6 +170,52 @@ func TestSimRadioHoldsAConnectForItsStartDelay(t *testing.T) {
 	}
 }
 
+// Behind a mux every app reaches the sensor through one client. A connect that names its app
+// is that app's central, so a phone and a watch each get their own share of a reading.
+func TestSimRadioTakesTheCentralFromTheConnect(t *testing.T) {
+	dir, err := ioutil.TempDir("/tmp", "g7sim")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	age := 120 + 3.0/60
+	state, err := newState(sensorConfig{Code: "1234", Serial: 3123456789, AgeMinutes: &age})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sensor := g7.NewSensor(state, filepath.Join(dir, "state.json"), g7.MeasuredTiming())
+	socket := filepath.Join(dir, "sock")
+	r, err := NewSimRadio(sensor, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Stop()
+	go r.Run()
+
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c := &simTestClient{t: t, conn: conn, in: bufio.NewScanner(conn)}
+	c.send(map[string]interface{}{"type": "hello", "bundleId": "impossible-mux", "clientVersion": "3.1.0"})
+
+	id := peripheralID(3123456789)
+	for _, app := range []string{"com.example.loop.watchkitapp", "com.example.loop"} {
+		c.send(map[string]interface{}{"type": "connect", "id": id, "central": app})
+		c.expect("didConnect")
+		r.mu.Lock()
+		addr := r.link.addr
+		r.mu.Unlock()
+		if addr != centralAddr(app) {
+			t.Fatalf("link from %s has address %s, want %s", app, addr, centralAddr(app))
+		}
+		c.send(map[string]interface{}{"type": "cancel", "id": id})
+		c.expect("didDisconnect")
+	}
+}
+
 func TestSimRadioCountsReadingsNothingWouldWake(t *testing.T) {
 	dir, err := ioutil.TempDir("/tmp", "g7sim")
 	if err != nil {
