@@ -94,7 +94,7 @@ for it.
 What the missing bond would change is modelled. A real G7 refuses control notifications on a
 link from a phone it hasn't bonded with: the subscription gets insufficient authentication,
 iOS then asks to pair, the pairing fails and the link drops. On the Pi, until a display has
-paired (a slot is held), a control subscription gets insufficient authentication, and a
+paired (it has a key), a control subscription gets insufficient authentication, and a
 pairing request gets Pairing Failed and ends the link. Phones rotate their addresses, so the
 bond belongs to the sensor as a whole, as if one phone were in range; `/forget` drops it.
 `/status` counts the refusals under `bond`.
@@ -312,16 +312,23 @@ in `g7.MeasuredTiming()`.
 - A reading every 300 s from activation; the burst starts 2.5 s after it, adverts 160 ms apart.
 - Before a phone has paired, the sensor advertises all the time, 1.3 s apart (a real G7 in
   December 2026, from a passive scanner).
-- Every held display collected: the burst ends at start + 7 s, or 1 s after the last link closes.
-- A held display missing, in its first two missed windows: start + 26 s, or 19 s after the last close.
-- Missing for longer: start + 8 s. Nobody connected at all: 25 s.
-- While any paired display missed the current reading: bare adverts (Flags `0x04` only)
-  for 3 s at +60/120/180/240 s, admitting any display that has not collected it. They go
-  on after the display's slot lapses from the types in use. A display that already
-  collected gets no answer to its connect request at a minute call: its controller gives
-  up after six empty connection events, and its host never hears of it.
-- A display slot stays held 15 min after it was last seen; held slots set the
-  `1 << (type-1)` bits of the advertisement's types-in-use byte.
+- Every display in use collected: the burst ends at start + 7 s, or 1 s after the last link closes.
+- A display in use missing, in its first two missed windows: start + 26 s, or 19 s after the last close;
+  25 s if nobody connected. Past the first 7 s the adverts are bare (Flags `0x04` only), without the name
+  or the types in use.
+- Missing for longer: start + 8 s. Nobody in use: 7 s.
+- **Types in use:** the advertisement's byte has bit `1 << (type-1)` set for each display type that collected
+  one of the last three readings. It does not say which displays are paired or bonded: a real G7 read `02`
+  while the watch's bond had gone unused for more than a day, and the watch then read without pairing again.
+  Connecting, or authenticating before the bond, does not set the bit. That collecting the reading sets it,
+  and not a bonded authentication just before, is an assumption. The sensor gets no receipt from the
+  app: it counts a reading as collected once it has answered the request for it.
+- **Minute calls:** 3 s at +60/120/180/240 s, admitting any display that has not collected the reading. They
+  start when a display drops out of the types in use, not at its first miss, and stop an hour later
+  if it has not come back. With no type in use they carry the name and a types-in-use byte of `00`;
+  otherwise they are bare. A display that already collected gets no answer to its connect request at a
+  minute call: its controller gives up after six empty connection events, and its host never hears of it.
+  (Real G7: a passive scanner over 13–18 and 24 December 2026.)
 - A client that collected this window is refused for the rest of it: by address at the
   link layer (the sensor answers the connect request and the link fails to establish,
   0x3E), and by display type at its challenge. watchOS counts these failures: five in
@@ -390,7 +397,7 @@ or the checkbox on the page), a simulated Dexcom app shares each link. A client 
 the authentication characteristic without first listening to the certificate one (as
 G7SensorKit does when it authenticates itself) is taken for an observer. It sees `05 01 01`
 (authenticated and bonded), then the reading once it listens to control, then the last hour's
-backfill and its `59 00` end marker; the app then hangs up. The app's session holds the slot
+backfill and its `59 00` end marker; the app then hangs up. The app's session holds the key
 of the display it rides, so the sensor follows its grid. A client that authenticates itself is
 served as above.
 

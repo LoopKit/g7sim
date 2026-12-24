@@ -525,7 +525,7 @@ func (h *handler) observed() {
 	if !h.waitSubscribed(CharAuth, handshakeTimeout) {
 		return
 	}
-	// The app's session is authenticated and bonded: it holds the display's slot, and its link
+	// The app's session is authenticated and bonded: it holds the display's key, and its link
 	// is a bonded one, so the control subscription that follows is allowed.
 	h.sensor.AppSession(h.displayType, now)
 	h.link.Notify(CharAuth, []byte{opAuthStatus, 0x01, 0x01})

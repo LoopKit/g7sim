@@ -638,7 +638,7 @@ func (r *SimRadio) Run() {
 		var relaunch *heldRequests
 		if changed {
 			r.tried = time.Time{}
-			if mode == g7.AdvertFull && !r.pending && !scanning && r.link == nil && r.held == nil {
+			if mode == g7.AdvertFull && !r.sensor.MinuteCall(now) && !r.pending && !scanning && r.link == nil && r.held == nil {
 				r.missedWakes++
 				missed = r.missedWakes
 			}
