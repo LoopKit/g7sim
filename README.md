@@ -410,6 +410,11 @@ been run end to end against the app; the first real check is to pair from Loop:
 then read the emulator log beside Loop's device communication log — the two show the same
 exchange from both ends.
 
+### Where it differs from a real G7
+
+[`docs/REALITY_GAPS.md`](docs/REALITY_GAPS.md) lists the known differences between the
+emulator and a real sensor, each with what a real G7 does and how that is known.
+
 ## Credits and license
 
 - The advertising timing model is from Jeremy Barnum's sniffer and scanner measurements of
