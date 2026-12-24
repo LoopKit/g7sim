@@ -293,3 +293,14 @@ func TestSensorBondFollowsTheDisplays(t *testing.T) {
 		t.Fatal("still bonded after the watch forgot its bond")
 	}
 }
+
+// The Dexcom app's session is bonded, and a phone's apps share its bond: a key of ours that
+// never bonded must not leave the app's client refused.
+func TestDexcomAppSessionBondsItsDisplay(t *testing.T) {
+	s, _ := newTestSensor(t)
+	s.state.Slots[DisplayPhone] = &Slot{Key: make([]byte, 16), Unbonded: true}
+	s.AppSession(DisplayPhone, time.Now())
+	if !s.Bonded() {
+		t.Fatal("the sensor refuses the Dexcom app's client as unbonded")
+	}
+}

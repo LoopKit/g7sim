@@ -429,6 +429,9 @@ func (s *Sensor) AppSession(displayType byte, now time.Time) {
 	if s.state.Slots[displayType] == nil {
 		s.state.Slots[displayType] = &Slot{LastSeen: now}
 		s.save()
+	} else if s.state.Slots[displayType].Unbonded {
+		s.state.Slots[displayType].Unbonded = false
+		s.save()
 	}
 }
 
