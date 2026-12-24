@@ -109,3 +109,16 @@ func TestCommandsFromSeveralGoroutines(t *testing.T) {
 		t.Fatal("a command never completed")
 	}
 }
+
+func TestPeerAddressIsMostSignificantByteFirst(t *testing.T) {
+	l, _ := newEncryptionLink(t)
+	l.hci.advmu = &sync.Mutex{}
+	l.hci.AcceptMasterHandler = func(*PlatData) {}
+	const handle = testHandle + 1
+	event := []byte{byte(evt.LEConnectionComplete), 0, handle, 0, 1, 1, 0x91, 0xF8, 0x43, 0x66, 0x63, 0x69, 24, 0, 0, 0, 72, 0, 0}
+	l.hci.handleConnection(event)
+	addr, random := l.hci.conn(handle).PeerAddress()
+	if want := [6]byte{0x69, 0x63, 0x66, 0x43, 0xF8, 0x91}; addr != want || !random {
+		t.Fatalf("peer address % x (random %v), want % x", addr, random, want)
+	}
+}

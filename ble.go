@@ -86,11 +86,7 @@ func (l *link) encryption() gatt.EncryptionControl {
 
 func (l *link) DisplayAddress() g7.BTAddress {
 	addr, random := l.encryption().PeerAddress()
-	a := g7.BTAddress{Random: random}
-	for i, v := range addr {
-		a.Addr[5-i] = v
-	}
-	return a
+	return g7.BTAddress{Random: random, Addr: addr}
 }
 
 func (l *link) SensorAddress() g7.BTAddress  { return l.own }

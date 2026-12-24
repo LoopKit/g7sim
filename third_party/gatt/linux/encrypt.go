@@ -36,7 +36,7 @@ func (c *conn) Encrypted() bool {
 	return c.encrypted
 }
 
-// PeerAddress is the central's address on this link, as HCI carries it.
+// PeerAddress is the central's address on this link, most significant byte first.
 func (c *conn) PeerAddress() (addr [6]byte, random bool) { return c.peer, c.peerRandom }
 
 func (h *HCI) conn(handle uint16) *conn {
