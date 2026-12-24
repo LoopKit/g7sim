@@ -21,8 +21,10 @@ Dexcom app; where something is inferred rather than seen, the entry says so.
   encrypted, and the sensor never appears in the device's Bluetooth settings. A watch was seen to keep the link and
   read glucose and backfill after the declined pairing. Over the Simulator's socket there is no security channel, and
   *request* behaves as *ask*.
-- **Not built:** a *full* level, with real LE Secure Connections pairing in the emulator's stack, stored keys and
-  encrypted links.
+- **At `-bond pair` this gap is closed** (Bluetooth adapter only): the pairing is real, the link is encrypted and the
+  sensor appears in the device's Bluetooth settings. Checked with an iPhone 11 Pro on iOS 27.3.1: Pair alert, bond,
+  encrypted reconnects after the phone changed its address, and a new bond after the sensor lost its own. Not yet
+  checked with an Apple Watch.
 
 ### 2. When a never-bonded key is thrown away
 

@@ -83,9 +83,8 @@ time, and a phone will reject readings from a sensor whose clock is off.
 
 ### No system Bluetooth bond
 
-Unlike a real G7, the emulator does **not** appear under Settings → Bluetooth on the phone,
-and pairing creates no system-level bond. The raw-HCI stack it uses has no Security Manager
-(SMP) layer, so iOS connects without encrypting the link. The G7 direct connection
+Except at `-bond pair` (below), the emulator does **not** appear under Settings → Bluetooth on
+the phone, and pairing creates no system-level bond: iOS connects without encrypting the link. The G7 direct connection
 authenticates at the application layer (the 4-digit-code J-PAKE handshake and the AES
 reconnect challenge), so readings flow normally. The sensor is absent from the phone's
 Bluetooth list, and the app's "forget the sensor under Settings → Bluetooth" step is a no-op
