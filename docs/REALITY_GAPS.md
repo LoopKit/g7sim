@@ -67,6 +67,10 @@ Dexcom app; where something is inferred rather than seen, the entry says so.
 
 ## Suspected (not yet shown to differ from a real G7)
 
+- With no display in use, the emulator's minute calls never stop. A real G7 was heard making them for at least
+  some hours after its phone was last heard, but with gaps in the recording, so an end is not ruled out.
+- A display counts as in use from the reading it collects. On a real G7 a bonded authentication may be enough:
+  the two come about 0.25 s apart, too close to tell from the adverts.
 - A phone's pairing scan once missed about half of a series of new emulated sensors, though the emulator advertised
   the whole time. The cause is not known; it may be the emulator's advertising.
 - On the Pi, "advertising full: HCI command 0x200a return 0x0C" is logged when the set of display types in use

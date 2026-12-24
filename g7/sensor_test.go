@@ -45,14 +45,81 @@ func TestSerialChecksumMatchesApp(t *testing.T) {
 func TestEmptyBurst(t *testing.T) {
 	s, act := newTestSensor(t)
 	reading := act.Add(2 * time.Hour)
-	// A paired sensor whose phone has been gone long enough for its slot to
-	// lapse: a 25 s burst, then the minute calls, which go on for the phone.
-	s.state.Slots[DisplayPhone] = &Slot{Key: make([]byte, 16), LastSeen: reading.Add(-20 * time.Minute)}
+	// The phone is in use and does not connect: 25 s, the last 18 without the name.
+	s.state.Slots[DisplayPhone] = &Slot{Key: make([]byte, 16), LastSeen: reading.Add(-5 * time.Minute)}
 	expectModes(t, s, reading, map[float64]AdvertMode{
-		1: AdvertOff, 2.6: AdvertFull, 27: AdvertFull, 28: AdvertOff, 62.6: AdvertBare, 66: AdvertOff,
+		1: AdvertOff, 2.6: AdvertFull, 9: AdvertFull, 10: AdvertBare, 27: AdvertBare, 28: AdvertOff, 62.6: AdvertOff,
 	})
-	if s.TypesInUse() != 0 {
-		t.Errorf("types in use %02x with the phone's slot lapsed", s.TypesInUse())
+}
+
+// As a real G7 did with its phone and watch both gone, 13 December 2026: a short burst, then
+// minute calls that carry the name and an empty types-in-use byte.
+func TestNobodyInUse(t *testing.T) {
+	s, act := newTestSensor(t)
+	reading := act.Add(5 * time.Hour)
+	for _, gone := range []time.Duration{15 * time.Minute, 3 * time.Hour} {
+		s.state.Slots[DisplayPhone] = &Slot{Key: make([]byte, 16), LastSeen: reading.Add(-gone)}
+		expectModes(t, s, reading, map[float64]AdvertMode{
+			2.6: AdvertFull, 9: AdvertFull, 10: AdvertOff, 62.6: AdvertFull, 66: AdvertOff, 242.6: AdvertFull,
+		})
+		if got := s.typesInUse(at(reading, 3)); got != 0 {
+			t.Errorf("types in use %02x with the phone gone %s", got, gone)
+		}
+	}
+}
+
+// A watch that stops collecting while the phone goes on, as on a real G7 on 13 and 24 December
+// 2026: in use with longer bursts for two readings, then minute calls for an hour, then neither.
+func TestDisplayThatStopsCollecting(t *testing.T) {
+	s, act := newTestSensor(t)
+	first := act.Add(2 * time.Hour)
+	for _, d := range []byte{DisplayPhone, DisplayWatch} {
+		s.state.Slots[d] = &Slot{Key: make([]byte, 16), LastSeen: first}
+	}
+	for n := 1; n <= 18; n++ {
+		reading := first.Add(time.Duration(n) * 5 * time.Minute)
+		s.Tick(at(reading, 3))
+		s.LinkOpened("PP", at(reading, 3), AdvertFull)
+		s.Served("PP", DisplayPhone, at(reading, 4))
+		s.LinkClosed(at(reading, 6))
+
+		types, tail, call := byte(0x02), AdvertOff, AdvertOff
+		switch {
+		case n <= 2:
+			types, tail = 0x06, AdvertBare
+		case n < 15:
+			call = AdvertBare
+		}
+		if got := s.typesInUse(at(reading, 3)); got != types {
+			t.Errorf("reading %d: types in use %02x, want %02x", n, got, types)
+		}
+		expectModes(t, s, reading, map[float64]AdvertMode{9: AdvertFull})
+		expectModes(t, s, reading, map[float64]AdvertMode{20: tail})
+		expectModes(t, s, reading, map[float64]AdvertMode{62.6: call})
+		expectModes(t, s, reading, map[float64]AdvertMode{242.6: call})
+	}
+}
+
+// Connecting and authenticating do not put a display in use; collecting a reading does.
+func TestInUseFollowsTheReading(t *testing.T) {
+	s, act := newTestSensor(t)
+	reading := act.Add(2 * time.Hour)
+	now := at(reading, 3)
+	s.Tick(now)
+	s.LinkOpened("WW", now, AdvertFull)
+	s.Authenticated("WW", DisplayWatch, make([]byte, 16), now)
+	s.MarkBonded(DisplayWatch)
+	s.Authenticated("WW", DisplayWatch, nil, now)
+	if got := s.typesInUse(now); got != 0 {
+		t.Fatalf("types in use %02x before the watch collected", got)
+	}
+	s.Served("WW", DisplayWatch, now)
+	if got := s.typesInUse(now); got != 0x04 {
+		t.Fatalf("types in use %02x once the watch collected, want 04", got)
+	}
+	s.Authenticated("WW", DisplayWatch, make([]byte, 16), now)
+	if got := s.typesInUse(now); got != 0x04 {
+		t.Fatalf("types in use %02x after a new key, want 04", got)
 	}
 }
 
@@ -98,56 +165,51 @@ func TestServedClientIsDroppedForTheRestOfTheWindow(t *testing.T) {
 	}
 }
 
-func TestMissingPhoneExtendsThenMinuteCalls(t *testing.T) {
-	s, act := newTestSensor(t)
-	reading := act.Add(2 * time.Hour)
-	s.state.Slots[DisplayPhone] = &Slot{Key: make([]byte, 16), LastSeen: reading.Add(-4 * time.Minute)}
-	s.state.Slots[DisplayWatch] = &Slot{Key: make([]byte, 16), LastSeen: reading.Add(-4 * time.Minute)}
+func TestMinuteCallsAdmitTheDisplayThatMissed(t *testing.T) {
+	for _, c := range []struct {
+		collected, missed byte
+	}{{DisplayPhone, DisplayWatch}, {DisplayWatch, DisplayPhone}} {
+		s, act := newTestSensor(t)
+		reading := act.Add(2 * time.Hour)
+		s.state.Slots[c.collected] = &Slot{Key: make([]byte, 16), LastSeen: reading.Add(-5 * time.Minute)}
+		s.state.Slots[c.missed] = &Slot{Key: make([]byte, 16), LastSeen: reading.Add(-15 * time.Minute)}
 
-	// The watch collects; the phone does not.
-	s.Tick(at(reading, 3))
-	s.LinkOpened("WW", at(reading, 3), AdvertFull)
-	s.AdmitDisplay("WW", DisplayWatch, at(reading, 3), AdvertFull)
-	s.Served("WW", DisplayWatch, at(reading, 4))
-	s.LinkClosed(at(reading, 5))
+		s.Tick(at(reading, 3))
+		s.LinkOpened("AA", at(reading, 3), AdvertFull)
+		s.AdmitDisplay("AA", c.collected, at(reading, 3), AdvertFull)
+		s.Served("AA", c.collected, at(reading, 4))
+		s.LinkClosed(at(reading, 5))
 
-	expectModes(t, s, reading, map[float64]AdvertMode{
-		20: AdvertFull, 28: AdvertFull, 29.5: AdvertOff,
-		62.6: AdvertBare, 66: AdvertOff, 182.6: AdvertBare, 242.6: AdvertBare, 246: AdvertOff,
-	})
-	if got := s.LinkOpened("WW", at(reading, 63), AdvertBare); got != LinkUnanswered {
-		t.Errorf("watch connecting at a minute call: %s", got)
-	}
-	if s.AdmitDisplay("WW", DisplayWatch, at(reading, 63), AdvertBare) {
-		t.Error("watch admitted at a minute call")
-	}
-	if !s.AdmitDisplay("PP", DisplayPhone, at(reading, 63), AdvertBare) {
-		t.Error("phone refused at a minute call")
+		expectModes(t, s, reading, map[float64]AdvertMode{62.6: AdvertBare, 66: AdvertOff, 182.6: AdvertBare, 246: AdvertOff})
+		if got := s.LinkOpened("AA", at(reading, 63), AdvertBare); got != LinkUnanswered {
+			t.Errorf("type %d reconnecting at a minute call: %s", c.collected, got)
+		}
+		if s.AdmitDisplay("AA", c.collected, at(reading, 63), AdvertBare) {
+			t.Errorf("type %d admitted at a minute call after collecting", c.collected)
+		}
+		if got := s.LinkOpened("BB", at(reading, 63), AdvertBare); got != LinkAccepted {
+			t.Errorf("type %d connecting at a minute call: %s", c.missed, got)
+		}
+		if !s.AdmitDisplay("BB", c.missed, at(reading, 63), AdvertBare) {
+			t.Errorf("type %d refused at a minute call", c.missed)
+		}
 	}
 }
 
-func TestMinuteCallsAdmitTheDisplayThatMissed(t *testing.T) {
+// A display that collected and comes back in the longer burst fails to establish, bare or not.
+func TestServedClientInTheLongBurst(t *testing.T) {
 	s, act := newTestSensor(t)
 	reading := act.Add(2 * time.Hour)
-	s.state.Slots[DisplayPhone] = &Slot{Key: make([]byte, 16), LastSeen: reading.Add(-4 * time.Minute)}
-	s.state.Slots[DisplayWatch] = &Slot{Key: make([]byte, 16), LastSeen: reading.Add(-4 * time.Minute)}
-
-	// The phone collects; the watch does not.
+	for _, d := range []byte{DisplayPhone, DisplayWatch} {
+		s.state.Slots[d] = &Slot{Key: make([]byte, 16), LastSeen: reading.Add(-5 * time.Minute)}
+	}
 	s.Tick(at(reading, 3))
-	s.LinkOpened("PP", at(reading, 3), AdvertFull)
-	s.AdmitDisplay("PP", DisplayPhone, at(reading, 3), AdvertFull)
-	s.Served("PP", DisplayPhone, at(reading, 4))
+	s.LinkOpened("AA", at(reading, 3), AdvertFull)
+	s.Served("AA", DisplayPhone, at(reading, 4))
 	s.LinkClosed(at(reading, 5))
-
-	expectModes(t, s, reading, map[float64]AdvertMode{62.6: AdvertBare, 66: AdvertOff})
-	if got := s.LinkOpened("PP", at(reading, 63), AdvertBare); got != LinkUnanswered {
-		t.Errorf("phone reconnecting at a minute call: %s", got)
-	}
-	if got := s.LinkOpened("WW", at(reading, 63), AdvertBare); got != LinkAccepted {
-		t.Errorf("watch connecting at a minute call: %s", got)
-	}
-	if !s.AdmitDisplay("WW", DisplayWatch, at(reading, 63), AdvertBare) {
-		t.Error("watch refused at a minute call")
+	expectModes(t, s, reading, map[float64]AdvertMode{20: AdvertBare})
+	if got := s.LinkOpened("AA", at(reading, 20), AdvertBare); got != LinkFailedToEstablish {
+		t.Fatalf("served phone in the long burst: %s", got)
 	}
 }
 

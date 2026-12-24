@@ -115,7 +115,7 @@ const indexHTML = `<!doctype html>
 
   <div class="card">
     <h2>Display slots</h2>
-    <table><thead><tr><th>Type</th><th>Held</th><th>Last seen</th><th>Misses</th><th>Muted</th><th>Bonded</th></tr></thead>
+    <table><thead><tr><th>Type</th><th>In use</th><th>Last reading</th><th>Misses</th><th>Muted</th><th>Bonded</th></tr></thead>
     <tbody id="slots"><tr><td colspan="6" class="muted">none yet</td></tr></tbody></table>
     <div style="margin-top:14px">Bluetooth bond at pairing:
       <select id="bondMode"><option value="off">bonds at once</option><option value="refuse">refused (app not in front)</option><option value="ask">ask: wait for Pair</option><option value="request">request: the device decides</option><option value="pair">pair: real pairing, encrypted</option></select></div>
@@ -179,7 +179,7 @@ function formDirty(){
 }
 function updateApply(){ document.getElementById('applyGlucose').disabled = !formDirty(); }
 
-function ago(iso){ if(!iso) return "—"; const s=(Date.now()-new Date(iso))/1000;
+function ago(iso){ if(!iso||iso.startsWith("0001")) return "—"; const s=(Date.now()-new Date(iso))/1000;
   if(s<60) return Math.round(s)+"s ago"; if(s<3600) return Math.round(s/60)+"m ago"; return Math.round(s/3600)+"h ago"; }
 
 function setKind(k){ kind=k; document.querySelectorAll('#kind button').forEach(b=>b.classList.toggle('active',b.dataset.kind===k));

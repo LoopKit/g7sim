@@ -19,7 +19,7 @@ type Timing struct {
 	ServedBurst   time.Duration // every expected display collected: ~7 s
 	ExtendedBurst time.Duration // an expected display missing, its first two windows: ~26 s
 	LateBurst     time.Duration // an expected display missing for longer: ~8 s
-	EmptyBurst    time.Duration // nobody connected: ~25 s
+	EmptyBurst    time.Duration // nobody connected, an expected display missing: ~25 s
 
 	// After the last link closes the advert keeps going this long while an
 	// expected display is still missing (~19 s), or briefly once all are in.
@@ -27,16 +27,16 @@ type Timing struct {
 	ServedTailAfterClose   time.Duration
 	ExtendedWindows        int
 
-	// While a paired display misses a reading, bare adverts at +60/120/180/240 s
-	// that admit any display that has not collected it. They go on after the
-	// display's slot lapses from the types in use (40 min and more on a real
-	// G7, October 2026).
+	// Bare adverts at +60/120/180/240 s that admit any display that has not
+	// collected the reading. They start when a display lapses from the types
+	// in use and go on for MinuteCallsFor; with no display in use they do not stop.
 	MinuteCallLength time.Duration
+	MinuteCallsFor   time.Duration
 
 	AdvertisingInterval time.Duration // ~160 ms between adverts
 	UnpairedInterval    time.Duration // ~1.3 s before a phone has paired
 
-	SlotHold time.Duration // a quiet display keeps its slot ~15 min
+	SlotHold time.Duration // a display stays in use this long after the reading it last collected
 
 	IdleDisconnect   time.Duration // the sensor closes a read link once it goes quiet
 	HandshakeIdle    time.Duration
@@ -56,6 +56,7 @@ func MeasuredTiming() Timing {
 		ServedTailAfterClose:   1 * time.Second,
 		ExtendedWindows:        2,
 		MinuteCallLength:       3 * time.Second,
+		MinuteCallsFor:         time.Hour,
 		AdvertisingInterval:    160 * time.Millisecond,
 		UnpairedInterval:       1300 * time.Millisecond,
 		SlotHold:               15 * time.Minute,
@@ -71,7 +72,7 @@ type AdvertMode int
 const (
 	AdvertOff  AdvertMode = iota
 	AdvertFull            // name, FEBC and manufacturer data
-	AdvertBare            // flags only: the minute calls
+	AdvertBare            // flags only: a burst past its first 7 s, and the minute calls
 )
 
 func (m AdvertMode) String() string {
@@ -87,7 +88,7 @@ const (
 // Slot is one display type's hold on the sensor.
 type Slot struct {
 	Key      []byte    `json:"key"`
-	LastSeen time.Time `json:"lastSeen"`
+	LastSeen time.Time `json:"lastSeen"` // the time of the reading it last collected; zero: none yet
 	Misses   int       `json:"misses"`
 	// Unbonded is a key whose display has no Bluetooth bond with the sensor: its pairing ended
 	// before the display's system paired, or the sensor lost its half (LoseBond). The key still authenticates (verdict 05 01 02) but the sensor serves no glucose
@@ -242,18 +243,35 @@ func (s *Sensor) Tick(now time.Time) AdvertMode {
 		return AdvertOff
 	}
 	if now.Before(s.burstEnd(now)) {
-		return AdvertFull
+		if now.Before(w.start.Add(s.Timing.ServedBurst)) {
+			return AdvertFull
+		}
+		return AdvertBare
 	}
-	if s.displayMissing() {
+	if s.callsByTheMinute(now) {
 		offset := now.Sub(w.start)
 		for m := 1; m <= 4; m++ {
 			call := time.Duration(m) * time.Minute
 			if offset >= call && offset < call+s.Timing.MinuteCallLength {
+				if s.typesInUse(now) == 0 {
+					return AdvertFull
+				}
 				return AdvertBare
 			}
 		}
 	}
 	return AdvertOff
+}
+
+// MinuteCall says whether the window is past its burst, where only minute calls advertise.
+func (s *Sensor) MinuteCall(now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.minuteCall(now)
+}
+
+func (s *Sensor) minuteCall(now time.Time) bool {
+	return s.win != nil && now.Sub(s.win.start) >= time.Minute
 }
 
 func (s *Sensor) closeWindow(now time.Time) {
@@ -278,9 +296,6 @@ func (s *Sensor) isHeld(slot *Slot, now time.Time) bool {
 func (s *Sensor) burstEnd(now time.Time) time.Time {
 	w := s.win
 	t := s.Timing
-	if !w.anyLink {
-		return w.start.Add(t.EmptyBurst)
-	}
 	lastClose := w.lastClose
 	if w.openLinks > 0 {
 		lastClose = now
@@ -302,6 +317,10 @@ func (s *Sensor) burstEnd(now time.Time) time.Time {
 		return a
 	}
 	switch {
+	case !w.anyLink && missing:
+		return w.start.Add(t.EmptyBurst)
+	case !w.anyLink:
+		return w.start.Add(t.ServedBurst)
 	case !missing:
 		return end(t.ServedBurst, t.ServedTailAfterClose)
 	case extended:
@@ -311,9 +330,13 @@ func (s *Sensor) burstEnd(now time.Time) time.Time {
 	}
 }
 
-func (s *Sensor) displayMissing() bool {
-	for t := range s.state.Slots {
-		if !s.win.servedTypes[t] {
+func (s *Sensor) callsByTheMinute(now time.Time) bool {
+	nobody := s.typesInUse(now) == 0
+	for t, slot := range s.state.Slots {
+		if s.win.servedTypes[t] || s.isHeld(slot, now) {
+			continue
+		}
+		if nobody || now.Sub(slot.LastSeen) < s.Timing.SlotHold+s.Timing.MinuteCallsFor {
 			return true
 		}
 	}
@@ -330,12 +353,16 @@ func (s *Sensor) AdvertInterval() time.Duration {
 	return s.Timing.AdvertisingInterval
 }
 
-// TypesInUse is the advertisement's byte of display types holding a slot.
+// TypesInUse is the advertisement's byte of display types that collected a reading in the
+// last 15 min. It says nothing about their keys or Bluetooth bonds, which outlast it.
 func (s *Sensor) TypesInUse() byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.typesInUse(time.Now())
+}
+
+func (s *Sensor) typesInUse(now time.Time) byte {
 	var b byte
-	now := time.Now()
 	for t, slot := range s.state.Slots {
 		if t >= 1 && t <= 8 && s.isHeld(slot, now) {
 			b |= 1 << (t - 1)
@@ -374,7 +401,7 @@ func (s *Sensor) LinkOpened(addr string, now time.Time, mode AdvertMode) LinkAns
 		return LinkUnanswered
 	}
 	if s.win.servedAddrs[addr] {
-		if mode == AdvertBare {
+		if s.minuteCall(now) {
 			log.Printf("%s: already served reading %d; not answering at a minute call", addr, s.win.index)
 			return LinkUnanswered
 		}
@@ -426,7 +453,7 @@ func (s *Sensor) AppSession(displayType byte, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Slots[displayType] == nil {
-		s.state.Slots[displayType] = &Slot{LastSeen: now}
+		s.state.Slots[displayType] = &Slot{}
 		s.save()
 	} else if s.state.Slots[displayType].Unbonded {
 		s.state.Slots[displayType].Unbonded = false
@@ -481,7 +508,11 @@ func (s *Sensor) Authenticated(addr string, displayType byte, newKey []byte, now
 		// physical possession, so it takes the slot, replacing any earlier
 		// key for this display type. A new key has no bond yet: a real G7
 		// answers 05 01 02 and the display's system pairs at the bond request.
-		s.state.Slots[displayType] = &Slot{Key: newKey, LastSeen: now, Unbonded: true}
+		fresh := &Slot{Key: newKey, Unbonded: true}
+		if slot != nil {
+			fresh.LastSeen, fresh.Misses = slot.LastSeen, slot.Misses
+		}
+		s.state.Slots[displayType] = fresh
 		s.rejections = 0
 		s.save()
 		return verdictNotBonded
@@ -489,7 +520,6 @@ func (s *Sensor) Authenticated(addr string, displayType byte, newKey []byte, now
 	if slot == nil {
 		return s.reject(verdictNoAppKey, now)
 	}
-	slot.LastSeen = now
 	s.rejections = 0
 	if slot.Unbonded {
 		return verdictNotBonded
@@ -523,7 +553,7 @@ func (s *Sensor) Served(addr string, displayType byte, now time.Time) {
 	s.win.servedAddrs[addr] = true
 	s.win.servedTypes[displayType] = true
 	if slot := s.state.Slots[displayType]; slot != nil {
-		slot.LastSeen = now
+		slot.LastSeen = s.readingTime(s.win.index)
 		slot.Misses = 0
 	}
 }
