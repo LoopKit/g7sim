@@ -24,19 +24,24 @@ import (
 // Neither side asks for protection against a man in the middle and the sensor has no display or
 // keys, so the pairing is "just works": the prompt offers Pair and Cancel and nothing to compare.
 //
-// This level sends the Security Request and the Pairing Response, which are fixed bytes, and
+// The request level sends the Security Request and the Pairing Response, which are fixed bytes, and
 // stops there: it makes no key and encrypts nothing. The display's public key says its system
 // accepted the pairing (the person tapped Pair); the rest is declined with Pairing Failed,
 // "pairing not supported".
-// Real pairing in the emulator's stack is the level after this one.
+// The pair level carries on from the public key and pairs for real (smppair.go).
 
 // Security Manager opcodes.
 const (
 	smpPairingRequest   = 0x01
 	smpPairingResponse  = 0x02
+	smpPairingConfirm   = 0x03
+	smpPairingRandom    = 0x04
 	smpPairingFailed    = 0x05
+	smpIdentityKey      = 0x08
+	smpIdentityAddress  = 0x09
 	smpSecurityRequest  = 0x0B
 	smpPairingPublicKey = 0x0C
+	smpKeyCheck         = 0x0D
 )
 
 // Bits of the authentication requirements byte.
@@ -55,8 +60,11 @@ const (
 const (
 	smpNoInputNoOutput = 0x03 // the sensor: no display, no keys
 
-	smpReasonNotSupported = 0x05 // pairing not supported
-	smpReasonUnspecified  = 0x08 // what an Apple Watch or iPhone answers with its app not in front
+	smpReasonAuthRequirements = 0x03
+	smpReasonNotSupported     = 0x05 // pairing not supported
+	smpReasonUnspecified      = 0x08 // what an Apple Watch or iPhone answers with its app not in front
+	smpReasonInvalid          = 0x0A
+	smpReasonKeyCheck         = 0x0B
 )
 
 // sensorAuthReq is what a real G7 asks for, in its Security Request and its Pairing Response.
@@ -82,6 +90,9 @@ func parsePairingFeatures(pdu []byte) (pairingFeatures, bool) {
 func (f pairingFeatures) pdu(opcode byte) []byte {
 	return []byte{opcode, f.IOCapability, f.OOB, f.AuthReq, f.MaxKeySize, f.InitiatorKeys, f.ResponderKeys}
 }
+
+// ioCap is the features' part in a key check.
+func (f pairingFeatures) ioCap() []byte { return []byte{f.AuthReq, f.OOB, f.IOCapability} }
 
 func securityRequest() []byte { return []byte{smpSecurityRequest, sensorAuthReq} }
 
@@ -163,6 +174,7 @@ const (
 	pairingPrompted pairingStep = iota // it sent a Pairing Request and has the sensor's response: its Pair prompt shows
 	pairingAccepted                    // it sent its public key: its system accepted the pairing
 	pairingRefused                     // it sent Pairing Failed
+	pairingBonded                      // at the pair level: the link is encrypted and the bond is stored
 )
 
 type pairingEvent struct {
@@ -180,11 +192,16 @@ type pairing struct {
 	mu       sync.Mutex
 	prompted bool
 	over     bool
+	sc       *secureConnection // set at the pair level
 }
 
 // requestPairing sends the sensor's Security Request and answers what comes back.
-func requestPairing(link SecurityLink, addr string) (*pairing, error) {
-	p := &pairing{link: link, addr: addr, events: make(chan pairingEvent, 8)}
+func requestPairing(link SecurityLink, addr string, sc *secureConnection) (*pairing, error) {
+	p := &pairing{link: link, addr: addr, events: make(chan pairingEvent, 8), sc: sc}
+	if sc != nil {
+		sc.link.OnKeyRequest(p.key)
+		sc.link.OnEncryption(p.encrypted)
+	}
 	link.OnSMP(p.received)
 	if err := p.send(securityRequest()); err != nil {
 		return nil, err
@@ -227,9 +244,22 @@ func (p *pairing) received(pdu []byte) {
 			p.emit(pairingEvent{step: pairingRefused, reason: reason})
 		}
 	case isRequest && !p.over:
-		p.send(sensorPairingResponse(request).pdu(smpPairingResponse))
+		response := sensorPairingResponse(request)
+		if p.sc != nil {
+			if request.AuthReq&smpAuthSC == 0 || request.MaxKeySize < 16 {
+				p.fail(smpReasonAuthRequirements)
+				return
+			}
+			*p.sc = secureConnection{link: p.sc.link, sensor: p.sc.sensor, displayType: p.sc.displayType,
+				request: request, response: response, expect: smpPairingPublicKey}
+		}
+		p.send(response.pdu(smpPairingResponse))
 		p.prompted = true
 		p.emit(pairingEvent{step: pairingPrompted})
+	case p.sc != nil && p.prompted && !p.over:
+		if reason := p.step(pdu); reason != 0 {
+			p.fail(reason)
+		}
 	case pdu[0] == smpPairingPublicKey && p.prompted && !p.over:
 		p.over = true
 		p.send(pairingFailed(smpReasonNotSupported))
@@ -238,4 +268,14 @@ func (p *pairing) received(pdu []byte) {
 		// Out of turn, or after the end: there is no pairing here to carry on.
 		p.send(pairingFailed(smpReasonNotSupported))
 	}
+}
+
+// fail ends the pairing from the sensor's side. Caller holds p.mu.
+func (p *pairing) fail(reason byte) {
+	p.over = true
+	if p.sc != nil {
+		p.sc.ltk = nil
+	}
+	p.send(pairingFailed(reason))
+	p.emit(pairingEvent{step: pairingRefused, reason: reason})
 }

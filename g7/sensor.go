@@ -607,7 +607,7 @@ func (s *Sensor) Status() map[string]interface{} {
 		"bondMode": s.bondMode.String(), "bondPending": s.pendingBonds(now),
 		"dexcomApp": DexcomApp.Load(),
 		"bond": map[string]interface{}{
-			"bonded": s.bonded(), "controlRefusals": s.controlRefusals,
+			"bonded": s.bonded(), "devices": len(s.state.Bonds), "controlRefusals": s.controlRefusals,
 			"pairingRefusals": s.pairingRefusals, "linksOpened": s.linksOpened,
 		},
 	}
@@ -712,6 +712,7 @@ func (s *Sensor) ForgetSlots() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state.Slots = map[byte]*Slot{}
+	s.state.Bonds = nil
 	s.save()
 }
 

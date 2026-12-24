@@ -30,6 +30,22 @@ type SecurityLink interface {
 	OnSMP(f func(pdu []byte))
 }
 
+// EncryptingLink is a SecurityLink whose controller can encrypt it with a key the sensor holds,
+// which real pairing needs.
+type EncryptingLink interface {
+	Link
+	SecurityLink
+	DisplayAddress() BTAddress // as used on this link: a phone's changes
+	SensorAddress() BTAddress
+	// OnKeyRequest has f called when the display's system starts encryption: f returns the
+	// long-term key, most significant byte first, or nil for none.
+	OnKeyRequest(f func() []byte)
+	// OnEncryption has f called when encryption comes on, or fails to.
+	OnEncryption(f func(on bool))
+	// Encrypted reports whether the link is encrypted, or is about to be: its key was given.
+	Encrypted() bool
+}
+
 // Handler is the sensor's side of one connection. The BLE layer calls it
 // from that connection's own goroutine, in the order the central's writes
 // arrived, so an implementation needs no locking of its own.

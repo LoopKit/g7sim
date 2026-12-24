@@ -36,6 +36,7 @@ var (
 type link struct {
 	central gatt.Central
 	addr    string
+	own     g7.BTAddress
 	events  chan event
 	handler g7.Handler
 
@@ -78,6 +79,24 @@ func (l *link) OnSMP(f func(pdu []byte)) {
 		s.HandleSMP(f)
 	}
 }
+
+func (l *link) encryption() gatt.EncryptionControl {
+	return l.central.(interface{ Encryption() gatt.EncryptionControl }).Encryption()
+}
+
+func (l *link) DisplayAddress() g7.BTAddress {
+	addr, random := l.encryption().PeerAddress()
+	a := g7.BTAddress{Random: random}
+	for i, v := range addr {
+		a.Addr[5-i] = v
+	}
+	return a
+}
+
+func (l *link) SensorAddress() g7.BTAddress  { return l.own }
+func (l *link) OnKeyRequest(f func() []byte) { l.encryption().SetKeyHandler(f) }
+func (l *link) OnEncryption(f func(on bool)) { l.encryption().SetEncryptionHandler(f) }
+func (l *link) Encrypted() bool              { return l.encryption().Encrypted() }
 
 func (l *link) run() {
 	for e := range l.events {
@@ -176,7 +195,12 @@ func (r *Radio) addServices() {
 		ch := s.AddCharacteristic(charUUIDs[c])
 		if c == g7.CharControl {
 			ch.RequireAuthenticationToSubscribe(func(central gatt.Central) bool {
-				if r.sensor.Bonded() {
+				bonded := r.sensor.Bonded()
+				if r.sensor.BondMode() == g7.BondPair {
+					l := r.link(central)
+					bonded = l != nil && l.Encrypted()
+				}
+				if bonded {
 					return true
 				}
 				log.Printf("%s: control subscription refused: insufficient authentication (no bond)", strings.ToUpper(central.ID()))
@@ -247,7 +271,8 @@ func (r *Radio) connected(c gatt.Central) {
 		return
 	}
 	log.Printf("%s connected (advertising %s)", addr, mode)
-	l := &link{central: c, addr: addr, events: make(chan event, 256), notifiers: map[g7.Char]gatt.Notifier{}}
+	own := g7.BTAddress{Random: true, Addr: staticAddress(r.sensor.Serial())}
+	l := &link{central: c, addr: addr, own: own, events: make(chan event, 256), notifiers: map[g7.Char]gatt.Notifier{}}
 	l.handler = g7.NewHandler(r.sensor, l, mode)
 	r.mu.Lock()
 	r.links[c] = l

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"sync"
 
 	"github.com/paypal/gatt/linux/evt"
 	"github.com/paypal/gatt/linux/util"
@@ -46,12 +47,13 @@ func (c cmdPkt) Marshal() []byte {
 
 type Cmd struct {
 	dev     io.Writer
+	mu      sync.Mutex // guards sent
 	sent    []*cmdPkt
 	compc   chan evt.CommandCompleteEP
 	statusc chan evt.CommandStatusEP
 }
 
-func (c Cmd) trace(fmt string, v ...interface{}) {}
+func (c *Cmd) trace(fmt string, v ...interface{}) {}
 
 func (c *Cmd) HandleComplete(b []byte) error {
 	var e evt.CommandCompleteEP
@@ -76,7 +78,9 @@ func (c *Cmd) Send(cp CmdParam) ([]byte, error) {
 	p := &cmdPkt{op: op, cp: cp, done: make(chan []byte)}
 	raw := p.Marshal()
 
+	c.mu.Lock()
 	c.sent = append(c.sent, p)
+	c.mu.Unlock()
 	if n, err := c.dev.Write(raw); err != nil {
 		return nil, err
 	} else if n != len(raw) {
@@ -101,33 +105,32 @@ func (c *Cmd) SendAndCheckResp(cp CmdParam, exp []byte) error {
 	return nil
 }
 
+// take removes and returns the oldest command waiting with an opcode.
+func (c *Cmd) take(op uint16) *cmdPkt {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, p := range c.sent {
+		if uint16(p.op) == op {
+			c.sent = append(c.sent[:i], c.sent[i+1:]...)
+			return p
+		}
+	}
+	return nil
+}
+
 func (c *Cmd) processCmdEvents() {
 	for {
 		select {
 		case status := <-c.statusc:
-			found := false
-			for i, p := range c.sent {
-				if uint16(p.op) == status.CommandOpcode {
-					found = true
-					c.sent = append(c.sent[:i], c.sent[i+1:]...)
-					close(p.done)
-					break
-				}
-			}
-			if !found {
+			if p := c.take(status.CommandOpcode); p != nil {
+				close(p.done)
+			} else {
 				log.Printf("Can't find the cmdPkt for this CommandStatusEP: %v", status)
 			}
 		case comp := <-c.compc:
-			found := false
-			for i, p := range c.sent {
-				if uint16(p.op) == comp.CommandOPCode {
-					found = true
-					c.sent = append(c.sent[:i], c.sent[i+1:]...)
-					p.done <- comp.ReturnParameters
-					break
-				}
-			}
-			if !found {
+			if p := c.take(comp.CommandOPCode); p != nil {
+				p.done <- comp.ReturnParameters
+			} else {
 				log.Printf("Can't find the cmdPkt for this CommandCompleteEP: %v", comp)
 			}
 		}

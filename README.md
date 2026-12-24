@@ -109,7 +109,7 @@ and nobody answers, the sensor hangs up when the keep-alive runs out. An unbonde
 no glucose; its key is kept, and at the next connection it gets `05 01 02` and asks to bond
 again. A key that has not bonded is no bond for the control subscription above.
 
-The emulator cannot pair, so `-bond` (or `POST /bond`, or the setting on the web page) plays
+Except at the `pair` level the emulator does not pair, so `-bond` (or `POST /bond`, or the setting on the web page) plays
 the display's system:
 
 - `off` (the default) bonds at once, for unattended runs;
@@ -123,6 +123,12 @@ the display's system:
   declines the rest of the pairing (Pairing Failed, pairing not supported) and serves glucose
   on the unencrypted link. Over the Simulator's socket there is no security channel, and
   `request` behaves as `ask`.
+- `pair` (Pi only) starts as `request` and then pairs for real: LE Secure Connections, just
+  works. The link is encrypted, `08 01` follows, and the bond is kept in the state file, one per
+  device (a phone's apps share it). At later connections the device encrypts the link with the
+  bond's key; a link that is not encrypted gets `05 01 02` and no control subscription.
+  `/forget`, or `POST /bond {"forget":3}`, drops the sensor's side of the bond, so the device
+  finds its key missing at the next connection.
 
 `POST /bond {"forget":3}` plays a display forgetting the sensor in its Bluetooth settings: its
 key still authenticates, with `05 01 02`, and it must bond again. The keep-alive may come more

@@ -7,8 +7,9 @@ import (
 
 // The Security Manager channel (L2CAP channel 6) of a link.
 //
-// This stack has no security manager: it generates no keys and never encrypts
-// a link. What is here is the channel only. Whole Security Manager PDUs from
+// This stack has no security manager: it generates no keys, though a link can
+// be encrypted with a key its user holds (encrypt.go). What is here is the
+// channel only. Whole Security Manager PDUs from
 // the peer go to the handler the package's user sets, and the user may write
 // PDUs of its own (a peripheral's Security Request, for one). With no handler
 // set, a pairing request is refused as an unbonded G7 refuses it: Pairing

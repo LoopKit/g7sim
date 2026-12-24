@@ -1,6 +1,6 @@
 module github.com/loopkit/g7sim
 
-go 1.15
+go 1.20
 
 require github.com/paypal/gatt v0.0.0-20151011220935-4ae819d591cf
 

@@ -74,6 +74,7 @@ func NewHCI(devID int, chk bool, maxConn int) (*HCI, error) {
 
 	e.HandleEvent(evt.LEMeta, evt.HandlerFunc(h.handleLEMeta))
 	e.HandleEvent(evt.DisconnectionComplete, evt.HandlerFunc(h.handleDisconnectionComplete))
+	e.HandleEvent(evt.EncryptionChange, evt.HandlerFunc(h.handleEncryptionChange))
 	e.HandleEvent(evt.NumberOfCompletedPkts, evt.HandlerFunc(h.handleNumberOfCompletedPkts))
 	e.HandleEvent(evt.CommandComplete, evt.HandlerFunc(c.HandleComplete))
 	e.HandleEvent(evt.CommandStatus, evt.HandlerFunc(c.HandleStatus))
@@ -306,6 +307,7 @@ func (h *HCI) handleConnection(b []byte) {
 	}
 	hh := ep.ConnectionHandle
 	c := newConn(h, hh)
+	c.peer, c.peerRandom = ep.PeerAddress, ep.PeerAddressType&1 != 0
 	h.connsmu.Lock()
 	h.conns[hh] = c
 	h.connsmu.Unlock()
@@ -363,10 +365,11 @@ func (h *HCI) handleLEMeta(b []byte) error {
 		go h.handleConnection(b)
 	case evt.LEConnectionUpdateComplete:
 		// anything to do here?
+	case evt.LELTKRequest:
+		return h.handleLTKRequest(b)
 	case evt.LEAdvertisingReport:
 		go h.handleAdvertisement(b)
 	// case evt.LEReadRemoteUsedFeaturesComplete:
-	// case evt.LELTKRequest:
 	// case evt.LERemoteConnectionParameterRequest:
 	default:
 		return fmt.Errorf("Unhandled LE event: 0x%02X, [ % X ]", int(code), b)

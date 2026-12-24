@@ -69,6 +69,8 @@ type State struct {
 	MaxLifetimeDays uint16        `json:"maxLifetimeDays,omitempty"`
 
 	Slots       map[byte]*Slot  `json:"slots"`
+	Bonds       []*Bond         `json:"bonds,omitempty"`
+	IRK         []byte          `json:"irk,omitempty"`
 	Identity    *SensorIdentity `json:"identity,omitempty"`
 	Calibration *Calibration    `json:"calibration,omitempty"`
 	CalOffset   float64         `json:"calOffset"`
