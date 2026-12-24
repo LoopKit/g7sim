@@ -66,6 +66,8 @@ const indexHTML = `<!doctype html>
       <span class="state" id="statelabel">—</span>
     </div>
     <div class="muted" id="window" style="margin-top:10px"></div>
+    <div style="margin-top:14px"><button class="danger" id="stopSensor">Stop the sensor</button> <span class="state bad hidden" id="stoppedLabel">stopped</span></div>
+    <div class="muted" style="margin-top:6px">Stop: no advertising and every link dropped, so no phone or watch hears the sensor, as if it were out of range. Readings go on being made, so a display catches up once it is started again. Ends at Start or when the emulator restarts.</div>
   </div>
 
   <div class="card">
@@ -113,8 +115,10 @@ const indexHTML = `<!doctype html>
 
   <div class="card">
     <h2>Display slots</h2>
-    <table><thead><tr><th>Type</th><th>Held</th><th>Last seen</th><th>Misses</th></tr></thead>
-    <tbody id="slots"><tr><td colspan="4" class="muted">none yet</td></tr></tbody></table>
+    <table><thead><tr><th>Type</th><th>Held</th><th>Last seen</th><th>Misses</th><th>Muted</th></tr></thead>
+    <tbody id="slots"><tr><td colspan="5" class="muted">none yet</td></tr></tbody></table>
+    <div style="margin-top:14px"><button id="muteWatch">Mute the watch</button></div>
+    <div class="muted" style="margin-top:6px">A muted display is refused every reading, as if out of range; the others still collect. Ends when unmuted or the emulator restarts.</div>
     <div style="margin-top:14px"><label><input type="checkbox" id="dexcomApp"> Dexcom-app mode</label></div>
     <div class="muted" style="margin-top:6px">A simulated Dexcom app shares each link: a client that only listens (Loop with the Dexcom app on the phone) gets readings without the code. It tells every phone in range that a Dexcom app authenticated, so keep phones that must not adopt this sensor away. From the next connection; off again after a restart unless started with -dexcom-app.</div>
     <div style="margin-top:14px"><button class="danger" id="forget">Forget all keys</button></div>
@@ -150,7 +154,7 @@ const indexHTML = `<!doctype html>
 const TYPE = {1:"medical",2:"phone",3:"watch",4:"receiver",5:"pump"};
 const STATE = {2:["warmup","warn"],3:["excess noise","warn"],6:["ok","ok"],7:["needs calibration","warn"],
   15:["session expired","bad"],18:["temporary issue","warn"],24:["expired","bad"],25:["sensor failed","bad"],1:["stopped","bad"]};
-let kind = "sine", touched = false, serverMode = {};
+let kind = "sine", touched = false, serverMode = {}, watchMuted = false, sensorStopped = false;
 
 function formDirty(){
   const v=+document.getElementById('value').value, st=+document.getElementById('algostate').value;
@@ -197,7 +201,10 @@ async function applyGlucose(){
 document.getElementById('applyGlucose').onclick = applyGlucose;
 document.getElementById('algostate').onchange = ()=>{ touched=true; updateApply(); };
 document.getElementById('forget').onclick = async()=>{ await fetch('/forget',{method:'POST'}); refresh(); };
-document.getElementById('dexcomApp').onchange = async e=>{ await fetch('/dexcom-app',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:e.target.checked})}); refresh(); };
+const postJSON = async (path, body)=>{ await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); refresh(); };
+document.getElementById('muteWatch').onclick = ()=>postJSON('/mute',{displayType:3,muted:!watchMuted});
+document.getElementById('stopSensor').onclick = ()=>postJSON('/stop',{stopped:!sensorStopped});
+document.getElementById('dexcomApp').onchange = e=>postJSON('/dexcom-app',{on:e.target.checked});
 
 async function refresh(){
   let s; try { s = await (await fetch('/status')).json(); } catch(e){ return; }
@@ -228,10 +235,15 @@ async function refresh(){
     if(g.periodMinutes!=null) document.getElementById('period').value=g.periodMinutes;
     document.getElementById('algostate').value = g.algorithmState||0; }
   updateApply();
+  sensorStopped = !!s.stopped;
+  document.getElementById('stopSensor').textContent = sensorStopped ? 'Start the sensor' : 'Stop the sensor';
+  document.getElementById('stoppedLabel').classList.toggle('hidden', !sensorStopped);
+  const muted = s.muted||[]; watchMuted = muted.includes(3);
+  document.getElementById('muteWatch').textContent = watchMuted ? 'Unmute the watch' : 'Mute the watch';
   const tb = document.getElementById('slots'); const keys = Object.keys(s.slots||{});
   tb.innerHTML = keys.length ? keys.map(k=>{const sl=s.slots[k];
-    return '<tr><td>'+(TYPE[k]||k)+'</td><td>'+(sl.held?'yes':'no')+'</td><td>'+ago(sl.lastSeen)+'</td><td>'+sl.misses+'</td></tr>';}).join('')
-    : '<tr><td colspan="4" class="muted">none yet</td></tr>';
+    return '<tr><td>'+(TYPE[k]||k)+'</td><td>'+(sl.held?'yes':'no')+'</td><td>'+ago(sl.lastSeen)+'</td><td>'+sl.misses+'</td><td>'+(muted.includes(+k)?'yes':'no')+'</td></tr>';}).join('')
+    : '<tr><td colspan="5" class="muted">none yet</td></tr>';
   document.getElementById('dexcomApp').checked = !!s.dexcomApp;
 }
 const PRESET = {10:{lifetime:240, warmup:27}, 15:{lifetime:360, warmup:62}};
