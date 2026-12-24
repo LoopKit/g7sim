@@ -310,9 +310,9 @@ func TestSimRadioHoldsATerminatedAppsRequests(t *testing.T) {
 	waitHeld(false)
 }
 
-// A bond only the sensor lost fails each of that display's connects with CBError 14, as an
-// iPhone does, until the display forgets the sensor. The other display is not affected.
-func TestSimRadioFailsConnectsOnALostBond(t *testing.T) {
+// Each side of a bond is lost on its own. A display holding a bond the sensor has lost fails
+// every connect with CBError 14, until it forgets the sensor; the other display is not affected.
+func TestSimRadioKeepsTheDisplaysHalfOfTheBond(t *testing.T) {
 	dir, err := ioutil.TempDir("/tmp", "g7sim")
 	if err != nil {
 		t.Fatal(err)
@@ -325,14 +325,12 @@ func TestSimRadioFailsConnectsOnALostBond(t *testing.T) {
 		t.Fatal(err)
 	}
 	sensor := g7.NewSensor(state, filepath.Join(dir, "state.json"), g7.MeasuredTiming())
-	sensor.Authenticated("P", g7.DisplayPhone, make([]byte, 16), time.Now())
+	key := make([]byte, 16)
+	sensor.Authenticated("P", g7.DisplayPhone, key, time.Now())
 	if sensor.LoseBond(g7.DisplayPhone) {
 		t.Fatal("lost a bond that was never made")
 	}
 	sensor.MarkBonded(g7.DisplayPhone)
-	if !sensor.LoseBond(g7.DisplayPhone) {
-		t.Fatal("bond not lost")
-	}
 	socket := filepath.Join(dir, "sock")
 	r, err := NewSimRadio(sensor, socket)
 	if err != nil {
@@ -340,6 +338,9 @@ func TestSimRadioFailsConnectsOnALostBond(t *testing.T) {
 	}
 	defer r.Stop()
 	go r.Run()
+	if !r.HasBond(g7.DisplayPhone) || r.HasBond(g7.DisplayWatch) {
+		t.Fatal("the displays did not start with the sensor's bonds")
+	}
 
 	conn, err := net.Dial("unix", socket)
 	if err != nil {
@@ -353,7 +354,12 @@ func TestSimRadioFailsConnectsOnALostBond(t *testing.T) {
 		c.send(map[string]interface{}{"type": "connect", "id": id, "central": app})
 		return c.expect(want)
 	}
+	hangUp := func() {
+		c.send(map[string]interface{}{"type": "cancel", "id": id})
+		c.expect("didDisconnect")
+	}
 
+	sensor.LoseBond(g7.DisplayPhone)
 	for i := 0; i < 2; i++ {
 		m := connect("com.example.loop", "didFailConnect")
 		if m["errorDomain"] != "CBErrorDomain" || m["errorCode"] != float64(14) {
@@ -361,9 +367,11 @@ func TestSimRadioFailsConnectsOnALostBond(t *testing.T) {
 		}
 	}
 	connect("com.example.loop.watchkitapp", "didConnect")
-	c.send(map[string]interface{}{"type": "cancel", "id": id})
-	c.expect("didDisconnect")
+	hangUp()
 
-	sensor.ForgetBond(g7.DisplayPhone)
+	if !r.ForgetBond(g7.DisplayPhone) || r.ForgetBond(g7.DisplayPhone) {
+		t.Fatal("the phone did not hold one bond to forget")
+	}
 	connect("com.example.loop", "didConnect")
+	hangUp()
 }

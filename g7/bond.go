@@ -101,28 +101,17 @@ func (s *Sensor) MarkBonded(displayType byte) {
 	}
 }
 
-// ForgetBond is the display forgetting the sensor in its Bluetooth settings: its key still
-// authenticates, but it must bond again before it gets glucose. A bond made by real pairing is
-// dropped from the sensor's side: the display's system still has its key, and finds at the next
-// connection that the sensor does not (PIN or key missing).
-func (s *Sensor) ForgetBond(displayType byte) bool {
+// HasBond says whether the sensor holds its half of a display's bond.
+func (s *Sensor) HasBond(displayType byte) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	slot := s.state.Slots[displayType]
-	if slot == nil {
-		return false
-	}
-	slot.Unbonded = true
-	slot.BondLost = false
-	s.dropBonds(displayType)
-	s.save()
-	return true
+	return slot != nil && !slot.Unbonded
 }
 
-// LoseBond is the sensor losing a bond the display's system still holds. An iPhone then fails
-// every connect with CBError 14, peer removed pairing information, until the person forgets the
-// sensor in its Bluetooth settings (ForgetBond). Over a radio the system finds this out itself;
-// the Simulator's radio asks BondLost.
+// LoseBond drops the sensor's half of a display's bond. The display's system still has its own,
+// and at the next connection finds the sensor's missing: an iPhone then fails every connect with
+// CBError 14, peer removed pairing information, until the person forgets the sensor there.
 func (s *Sensor) LoseBond(displayType byte) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -131,17 +120,9 @@ func (s *Sensor) LoseBond(displayType byte) bool {
 		return false
 	}
 	slot.Unbonded = true
-	slot.BondLost = true
 	s.dropBonds(displayType)
 	s.save()
 	return true
-}
-
-func (s *Sensor) BondLost(displayType byte) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	slot := s.state.Slots[displayType]
-	return slot != nil && slot.BondLost
 }
 
 // requestBond shows the display's Pair prompt until the deadline. The channel closes when an
@@ -236,9 +217,16 @@ func (h *handler) bond() bool {
 		}
 	}
 	h.sensor.MarkBonded(h.displayType)
+	h.setSystemBond(true)
 	h.link.Notify(CharAuth, []byte{opBondConfirmed, 0x01})
 	log.Printf("%s: bonded as display type %d", h.link.Addr(), h.displayType)
 	return true
+}
+
+func (h *handler) setSystemBond(bonded bool) {
+	if d, ok := h.link.(DisplaySystem); ok {
+		d.SetBond(h.displayType, bonded)
+	}
 }
 
 // refusedHangUp waits the 0.2 s a real sensor leaves between a refusal and hanging up.
@@ -253,7 +241,7 @@ func (h *handler) refusedHangUp() {
 func (h *handler) askForPair() bool {
 	r := h.sensor.requestBond(h.link.Addr(), h.displayType, h.holdUntil, false)
 	defer h.sensor.endBondRequest(h.displayType, r)
-	log.Printf("%s: display type %d's system shows the Pair prompt; waiting %v for Pair (POST /bond {\"accept\":%d})",
+	log.Printf("%s: display type %d's system shows the Pair prompt; waiting %v for Pair (POST /bond {\"displayAcceptsBond\":%d})",
 		h.link.Addr(), h.displayType, time.Until(h.holdUntil).Round(time.Second), h.displayType)
 	select {
 	case <-r.accepted:
@@ -322,7 +310,7 @@ func (h *handler) requestPairing(security SecurityLink, sc *secureConnection) bo
 				} else if prompt == nil {
 					prompt = h.sensor.requestBond(addr, display, h.holdUntil, true)
 					pairHere = prompt.accepted
-					log.Printf("%s: display type %d's system has the sensor's Pairing Response and should be showing its Pair prompt; waiting %v for Pair there (or POST /bond {\"accept\":%d})",
+					log.Printf("%s: display type %d's system has the sensor's Pairing Response and should be showing its Pair prompt; waiting %v for Pair there (or POST /bond {\"displayAcceptsBond\":%d})",
 						addr, display, time.Until(h.holdUntil).Round(time.Second), display)
 				}
 			case pairingBonded:

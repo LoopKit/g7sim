@@ -4,10 +4,18 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/loopkit/g7sim/g7"
 )
+
+// displayBonds is the displays' half of the bonds, where the radio plays their Bluetooth system.
+// On a Pi a real phone or watch holds it, out of reach.
+type displayBonds interface {
+	HasBond(displayType byte) bool
+	ForgetBond(displayType byte) bool
+}
 
 // serveAPI exposes the sensor's state and lets a tester steer it:
 //
@@ -25,12 +33,10 @@ import (
 //	POST /bond     {"mode":"ask"}   the display's Bluetooth bond: off, refuse, ask,
 //	                                request (a real Security Request) or pair (real
 //	                                pairing and encryption); both Bluetooth adapter only
-//	               {"accept":3}     tap Pair on that display's prompt (0: any showing)
-//	               {"forget":3}     that display forgets the sensor in its Bluetooth
-//	                                settings: it must bond again before it gets glucose
-//	               {"lose":2}       the sensor loses that display's bond, which the display
-//	                                still holds: over ImpossiBLE its connects fail with
-//	                                CBError 14 until {"forget":2}
+//	               {"displayAcceptsBond":3}  tap Pair on that display's prompt (0: any showing)
+//	               {"displayForgetsBond":2}  its person taps Forget This Device; over
+//	                                ImpossiBLE only, a real phone or watch does it itself
+//	               {"sensorLosesBond":2}     the sensor loses its half of that display's bond
 //	POST /dexcom-app {"on":true}  a simulated Dexcom app shares each link, from the next
 //	                              connection; a restart goes back to the -dexcom-app flag
 //	POST /force-quit             (-transport impossible) the app's end is a force-quit:
@@ -39,7 +45,17 @@ import (
 //	                "ageMinutes":120,"lifetimeHours":360,"warmupMinutes":62}
 //	               replace this sensor with a new one and restart; omitted
 //	               fields pick defaults
-func serveAPI(addr string, sensor *g7.Sensor, replace func(*g7.State)) {
+func serveAPI(addr string, sensor *g7.Sensor, displays displayBonds, replace func(*g7.State)) {
+	status := func() map[string]interface{} {
+		m := sensor.Status()
+		if displays != nil {
+			for t, slot := range m["slots"].(map[string]interface{}) {
+				n, _ := strconv.Atoi(t)
+				slot.(map[string]interface{})["displayBonded"] = displays.HasBond(byte(n))
+			}
+		}
+		return m
+	}
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
@@ -49,7 +65,7 @@ func serveAPI(addr string, sensor *g7.Sensor, replace func(*g7.State)) {
 		w.Write([]byte(indexHTML))
 	})
 	http.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, sensor.Status())
+		writeJSON(w, status())
 	})
 	http.HandleFunc("/glucose", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -63,7 +79,7 @@ func serveAPI(addr string, sensor *g7.Sensor, replace func(*g7.State)) {
 		}
 		sensor.SetGlucoseMode(m)
 		log.Printf("glucose mode now %s", m)
-		writeJSON(w, sensor.Status())
+		writeJSON(w, status())
 	})
 	http.HandleFunc("/forget", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -71,8 +87,13 @@ func serveAPI(addr string, sensor *g7.Sensor, replace func(*g7.State)) {
 			return
 		}
 		sensor.ForgetSlots()
+		if displays != nil { // a replaced sensor is one no display knows
+			for _, d := range []byte{g7.DisplayMedical, g7.DisplayPhone, g7.DisplayWatch} {
+				displays.ForgetBond(d)
+			}
+		}
 		log.Printf("forgot every display's key")
-		writeJSON(w, sensor.Status())
+		writeJSON(w, status())
 	})
 	http.HandleFunc("/mute", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -89,7 +110,7 @@ func serveAPI(addr string, sensor *g7.Sensor, replace func(*g7.State)) {
 		}
 		sensor.SetMuted(m.DisplayType, m.Muted)
 		log.Printf("display type %d muted: %v", m.DisplayType, m.Muted)
-		writeJSON(w, sensor.Status())
+		writeJSON(w, status())
 	})
 	http.HandleFunc("/stop", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -109,22 +130,32 @@ func serveAPI(addr string, sensor *g7.Sensor, replace func(*g7.State)) {
 		} else {
 			log.Printf("sensor started again")
 		}
-		writeJSON(w, sensor.Status())
+		writeJSON(w, status())
 	})
 	http.HandleFunc("/bond", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			http.Error(w, "POST a bond mode, an accept, a forget or a lose", http.StatusMethodNotAllowed)
+			http.Error(w, "POST a mode, displayAcceptsBond, displayForgetsBond or sensorLosesBond", http.StatusMethodNotAllowed)
 			return
 		}
 		var m struct {
 			Mode   string `json:"mode"`
-			Accept *byte  `json:"accept"`
-			Forget *byte  `json:"forget"`
-			Lose   *byte  `json:"lose"`
+			Accept *byte  `json:"displayAcceptsBond"`
+			Forget *byte  `json:"displayForgetsBond"`
+			Lose   *byte  `json:"sensorLosesBond"`
+
+			// The names before December 2026.
+			OldAccept *byte `json:"accept"`
+			OldForget *byte `json:"forget"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
 			http.Error(w, "bad bond request", http.StatusBadRequest)
 			return
+		}
+		if m.Accept == nil {
+			m.Accept = m.OldAccept
+		}
+		if m.Forget == nil {
+			m.Forget = m.OldForget
 		}
 		if m.Mode != "" {
 			mode, err := g7.ParseBondMode(m.Mode)
@@ -144,11 +175,15 @@ func serveAPI(addr string, sensor *g7.Sensor, replace func(*g7.State)) {
 			log.Printf("Pair tapped for display types %v", accepted)
 		}
 		if m.Forget != nil {
-			if !sensor.ForgetBond(*m.Forget) {
-				http.Error(w, "that display type holds no key", http.StatusNotFound)
+			if displays == nil {
+				http.Error(w, "a real phone or watch keeps its own bond: forget the sensor in its Bluetooth settings (sensorLosesBond drops the sensor's half)", http.StatusConflict)
 				return
 			}
-			log.Printf("display type %d forgot its bond", *m.Forget)
+			if !displays.ForgetBond(*m.Forget) {
+				http.Error(w, "that display type has no bond", http.StatusNotFound)
+				return
+			}
+			log.Printf("display type %d forgot the sensor", *m.Forget)
 		}
 		if m.Lose != nil {
 			if !sensor.LoseBond(*m.Lose) {
@@ -157,7 +192,7 @@ func serveAPI(addr string, sensor *g7.Sensor, replace func(*g7.State)) {
 			}
 			log.Printf("the sensor lost display type %d's bond", *m.Lose)
 		}
-		writeJSON(w, sensor.Status())
+		writeJSON(w, status())
 	})
 	http.HandleFunc("/dexcom-app", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -173,7 +208,7 @@ func serveAPI(addr string, sensor *g7.Sensor, replace func(*g7.State)) {
 		}
 		g7.DexcomApp.Store(*m.On)
 		log.Printf("Dexcom-app mode: %v", *m.On)
-		writeJSON(w, sensor.Status())
+		writeJSON(w, status())
 	})
 	http.HandleFunc("/new", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

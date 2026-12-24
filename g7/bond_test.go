@@ -2,6 +2,7 @@ package g7
 
 import (
 	"bytes"
+	"sync"
 	"testing"
 	"time"
 )
@@ -127,7 +128,7 @@ func TestBondAskUnansweredHangsUp(t *testing.T) {
 	}
 }
 
-// A new key gets 05 01 02; a forgotten bond turns a bonded key back into 05 01 02.
+// A new key gets 05 01 02; a lost bond turns a bonded key back into 05 01 02.
 func TestVerdictsFollowTheBond(t *testing.T) {
 	s, _ := newTestSensor(t)
 	now := time.Now()
@@ -142,11 +143,11 @@ func TestVerdictsFollowTheBond(t *testing.T) {
 	if v := s.Authenticated("A", DisplayPhone, nil, now); v != verdictBonded {
 		t.Fatalf("after the bond: %v, want 05 01 01", v)
 	}
-	if !s.ForgetBond(DisplayPhone) {
-		t.Fatal("forget failed")
+	if !s.LoseBond(DisplayPhone) {
+		t.Fatal("lose failed")
 	}
 	if v := s.Authenticated("A", DisplayPhone, nil, now); v != verdictNotBonded {
-		t.Fatalf("after forgetting: %v, want 05 01 02", v)
+		t.Fatalf("after losing the bond: %v, want 05 01 02", v)
 	}
 }
 
@@ -276,7 +277,7 @@ func TestParseBondMode(t *testing.T) {
 }
 
 // The sensor counts as bonded, for the control subscription, once some display has bonded; a
-// key that has not bonded yet, or whose display forgot its bond, does not count.
+// key that has not bonded yet, or whose bond the sensor lost, does not count.
 func TestSensorBondFollowsTheDisplays(t *testing.T) {
 	s, _ := newTestSensor(t)
 	now := time.Now()
@@ -288,9 +289,9 @@ func TestSensorBondFollowsTheDisplays(t *testing.T) {
 	if !s.Bonded() || !s.Status()["bond"].(map[string]interface{})["bonded"].(bool) {
 		t.Fatal("not bonded once the watch bonded")
 	}
-	s.ForgetBond(DisplayWatch)
+	s.LoseBond(DisplayWatch)
 	if s.Bonded() {
-		t.Fatal("still bonded after the watch forgot its bond")
+		t.Fatal("still bonded after losing the watch's bond")
 	}
 }
 
@@ -302,5 +303,55 @@ func TestDexcomAppSessionBondsItsDisplay(t *testing.T) {
 	s.AppSession(DisplayPhone, time.Now())
 	if !s.Bonded() {
 		t.Fatal("the sensor refuses the Dexcom app's client as unbonded")
+	}
+}
+
+// A link whose radio plays the display's system, with the display's half of the bond.
+type systemLink struct {
+	*fakeLink
+	mu    sync.Mutex
+	bonds map[byte]bool
+}
+
+func (l *systemLink) HasBond(d byte) bool { l.mu.Lock(); defer l.mu.Unlock(); return l.bonds[d] }
+func (l *systemLink) SetBond(d byte, b bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.bonds[d] = b
+}
+
+// A display that forgot the sensor gets 05 01 02 though the sensor still holds its half; the new
+// bond gives the display its half back.
+func TestADisplayThatForgotTheSensorBondsAgain(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	for _, held := range []bool{true, false} {
+		s, _ := newTestSensor(t)
+		s.state.Slots[DisplayPhone] = &Slot{Key: key, LastSeen: time.Now()}
+		s.Tick(time.Now())
+		link := &systemLink{fakeLink: newFakeLink(), bonds: map[byte]bool{DisplayPhone: held}}
+		h := newHandler(s, link, AdvertFull)
+		h.Write(CharAuth, append([]byte{opAuthChallengeTx, 1, 2, 3, 4, 5, 6, 7, 8}, DisplayPhone))
+		reply := link.recv(t)
+		h.Write(CharAuth, append([]byte{opAuthAnswer}, EncryptChallenge(reply.data[9:17], key)...))
+		want := byte(0x02)
+		if held {
+			want = 0x01
+		}
+		expectNotify(t, link.fakeLink, CharAuth, []byte{opAuthStatus, 0x01, want})
+		if !s.HasBond(DisplayPhone) {
+			t.Error("the sensor's half went with the display's")
+		}
+		link.Close()
+	}
+
+	s, _ := newTestSensor(t)
+	s.state.Slots[DisplayPhone] = &Slot{Key: key, Unbonded: true}
+	link := &systemLink{fakeLink: newFakeLink(), bonds: map[byte]bool{}}
+	defer link.Close()
+	if h := (&handler{sensor: s, link: link, displayType: DisplayPhone, done: make(chan struct{})}); !h.bond() {
+		t.Fatal("no bond")
+	}
+	if !s.HasBond(DisplayPhone) || !link.HasBond(DisplayPhone) {
+		t.Fatal("a new bond did not reach both sides")
 	}
 }

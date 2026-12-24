@@ -39,6 +39,13 @@ type AppDisplay interface {
 	AppDisplay() byte
 }
 
+// DisplaySystem is implemented by a link whose radio plays the display's Bluetooth system, and so
+// keeps the display's half of the bond. A real phone or watch keeps its own.
+type DisplaySystem interface {
+	HasBond(displayType byte) bool
+	SetBond(displayType byte, bonded bool)
+}
+
 type inMsg struct {
 	char       Char
 	data       []byte
@@ -269,6 +276,11 @@ func (h *handler) challenge(msg []byte, fresh bool) (bonded, ok bool) {
 			v = verdictBonded
 			h.sensor.MarkBonded(h.displayType)
 		}
+	}
+	if fresh {
+		h.setSystemBond(false) // a new key bonds again
+	} else if d, ok := h.link.(DisplaySystem); ok && v == verdictBonded && !d.HasBond(h.displayType) {
+		v = verdictNotBonded
 	}
 	h.link.Notify(CharAuth, []byte{opAuthStatus, v.Status, v.Detail})
 	if v.Status != 0x01 {
@@ -538,6 +550,7 @@ func (h *handler) observed() {
 	// The app's session is authenticated and bonded: it holds the display's slot, and its link
 	// is a bonded one, so the control subscription that follows is allowed.
 	h.sensor.AppSession(h.displayType, now)
+	h.setSystemBond(true)
 	h.link.Notify(CharAuth, []byte{opAuthStatus, 0x01, 0x01})
 	if !h.waitSubscribed(CharControl, 10*time.Second) {
 		return
