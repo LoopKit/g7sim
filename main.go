@@ -170,6 +170,7 @@ func main() {
 		sensor.Serial(), sensor.PairingCode(), state.Activation.Format(time.RFC3339))
 
 	var radio radio
+	var displays displayBonds
 	switch *transport {
 	case "ble":
 		r, err := NewRadio(sensor, *maxConn, *hci)
@@ -192,7 +193,7 @@ func main() {
 			r.Suspend = suspend.New(*simulator)
 		}
 		serveForceQuit(r)
-		radio = r
+		radio, displays = r, r
 	default:
 		log.Fatalf("transport %q: want ble or impossible", *transport)
 	}
@@ -222,6 +223,6 @@ func main() {
 		log.Fatalf("restarting: %v", syscall.Exec(exe, args, os.Environ()))
 	}
 
-	go serveAPI(*api, sensor, replace)
+	go serveAPI(*api, sensor, displays, replace)
 	radio.Run()
 }

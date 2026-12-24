@@ -255,12 +255,13 @@ async function refresh(){
   const tb = document.getElementById('slots'); const keys = Object.keys(s.slots||{});
   tb.innerHTML = keys.length ? keys.map(k=>{const sl=s.slots[k];
     return '<tr><td>'+(TYPE[k]||k)+'</td><td>'+(sl.held?'yes':'no')+'</td><td>'+ago(sl.lastSeen)+'</td><td>'+sl.misses+'</td><td>'+(muted.includes(+k)?'yes':'no')+'</td>'
-      +'<td>'+(sl.bonded?'yes <button onclick="postBond({forget:'+k+'})">Forget bond</button>':'no')+'</td></tr>';}).join('')
+      +'<td>'+(sl.bonded?'yes <button onclick="postBond({sensorLosesBond:'+k+'})">Lose it on the sensor</button>':'no')
+      +(sl.displayBonded?' <button onclick="postBond({displayForgetsBond:'+k+'})">Forget on the display</button>':'')+'</td></tr>';}).join('')
     : '<tr><td colspan="6" class="muted">none yet</td></tr>';
   const bm = document.getElementById('bondMode'); if(document.activeElement!==bm) bm.value = s.bondMode||'off';
   document.getElementById('bondPending').innerHTML = (s.bondPending||[]).map(p=>
     (p.onDevice ? 'The '+(TYPE[p.displayType]||p.displayType)+' should be showing its own Pair alert. ' : '')
-    +'<button onclick="postBond({accept:'+p.displayType+'})">'+(p.onDevice ? 'Pair from here instead' : 'Pair on the '+(TYPE[p.displayType]||p.displayType))+'</button> <span class="muted">'+p.secondsLeft+' s left</span>').join(' ');
+    +'<button onclick="postBond({displayAcceptsBond:'+p.displayType+'})">'+(p.onDevice ? 'Pair from here instead' : 'Pair on the '+(TYPE[p.displayType]||p.displayType))+'</button> <span class="muted">'+p.secondsLeft+' s left</span>').join(' ');
   document.getElementById('dexcomApp').checked = !!s.dexcomApp;
 }
 const PRESET = {10:{lifetime:240, warmup:27}, 15:{lifetime:360, warmup:62}};

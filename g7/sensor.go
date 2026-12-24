@@ -90,8 +90,7 @@ type Slot struct {
 	LastSeen time.Time `json:"lastSeen"`
 	Misses   int       `json:"misses"`
 	// Unbonded is a key whose display has no Bluetooth bond with the sensor: its pairing ended
-	// before the display's system paired, or the display forgot the sensor in its Bluetooth
-	// settings. The key still authenticates (verdict 05 01 02) but the sensor serves no glucose
+	// before the display's system paired, or the sensor lost its half (LoseBond). The key still authenticates (verdict 05 01 02) but the sensor serves no glucose
 	// until the display bonds. A state file from before this field reads as bonded.
 	Unbonded bool `json:"unbonded,omitempty"`
 }

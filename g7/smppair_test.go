@@ -214,12 +214,12 @@ func TestPhoneAndWatchBondSeparately(t *testing.T) {
 	w.identity.Addr[5]++
 	pairPhone(t, s, p, DisplayPhone)
 	pairPhone(t, s, w, DisplayWatch)
-	s.ForgetBond(DisplayWatch)
+	s.LoseBond(DisplayWatch)
 	if !reconnect(s, p).encrypt(p.ltk) {
-		t.Fatal("forgetting the watch's bond dropped the phone's")
+		t.Fatal("losing the watch's bond dropped the phone's")
 	}
 	if reconnect(s, w).encrypt(w.ltk) {
-		t.Fatal("the watch's bond was not forgotten")
+		t.Fatal("the watch's bond was not lost")
 	}
 }
 

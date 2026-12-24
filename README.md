@@ -113,7 +113,7 @@ the display's system:
 
 - `off` (the default) bonds at once, for unattended runs;
 - `refuse` hangs up 0.2 s after `07 00` and serves nothing, as with the app not in front;
-- `ask` holds the link for Pair from the page or `POST /bond {"accept":3}`, as long as the
+- `ask` holds the link for Pair from the page or `POST /bond {"displayAcceptsBond":3}`, as long as the
   keep-alive says (about 31 s after `06 1E`), as a person must tap Pair on the device;
 - `request` (Pi only) sends the sensor's real Security Request (`0B 09`) and lets the phone or
   watch decide. A refusal (Pairing Failed) hangs up as `refuse` does. A Pairing Request gets
@@ -126,13 +126,29 @@ the display's system:
   works. The link is encrypted, `08 01` follows, and the bond is kept in the state file, one per
   device (a phone's apps share it). At later connections the device encrypts the link with the
   bond's key; a link that is not encrypted gets `05 01 02` and no control subscription.
-  `/forget`, or `POST /bond {"forget":3}`, drops the sensor's side of the bond, so the device
+  `/forget`, or `POST /bond {"sensorLosesBond":3}`, drops the sensor's half of the bond, so the device
   finds its key missing at the next connection.
 
-`POST /bond {"forget":3}` plays a display forgetting the sensor in its Bluetooth settings: its
-key still authenticates, with `05 01 02`, and it must bond again. The keep-alive may come more
-than once before the bond request (Dexcom's watch app writes `06 FA` and waits for the person
-to open it); the link is held for the seconds the last one names, plus one.
+The keep-alive may come more than once before the bond request (Dexcom's watch app writes
+`06 FA` and waits for the person to open it); the link is held for the seconds the last one
+names, plus one.
+
+Each side holds its own half of a bond, and each half goes on its own:
+
+- `POST /bond {"sensorLosesBond":2}` drops the sensor's half. A phone that still has its own finds the
+  sensor's missing: every connect fails with `CBErrorDomain` 14, "Peer removed pairing
+  information", as on an iPhone 11 Pro with iOS 27.3.1 (December 2026), until the person forgets
+  the sensor under Settings → Bluetooth. What makes a real sensor lose a bond, if anything does,
+  is not known. At the levels that make no real bond on a Pi, the display gets `05 01 02` and
+  bonds again.
+- `POST /bond {"displayForgetsBond":2}` drops the display's half, as Forget This Device does: the key still
+  authenticates, with `05 01 02`, and the display must bond again. This works in the Simulator,
+  where the emulator plays the display's system too. On a Pi a real phone or watch holds its half,
+  so forget the sensor there; the request is refused.
+
+The Simulator's displays hold their halves in memory: after a restart of the emulator they
+match the sensor's. `accept` and `forget` still work as the old names of
+`displayAcceptsBond` and `displayForgetsBond`.
 
 ### Web UI
 

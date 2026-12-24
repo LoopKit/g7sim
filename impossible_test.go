@@ -309,3 +309,69 @@ func TestSimRadioHoldsATerminatedAppsRequests(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	waitHeld(false)
 }
+
+// Each side of a bond is lost on its own. A display holding a bond the sensor has lost fails
+// every connect with CBError 14, until it forgets the sensor; the other display is not affected.
+func TestSimRadioKeepsTheDisplaysHalfOfTheBond(t *testing.T) {
+	dir, err := ioutil.TempDir("/tmp", "g7sim")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	age := 120 + 3.0/60
+	state, err := newState(sensorConfig{Code: "1234", Serial: 3123456789, AgeMinutes: &age})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sensor := g7.NewSensor(state, filepath.Join(dir, "state.json"), g7.MeasuredTiming())
+	key := make([]byte, 16)
+	sensor.Authenticated("P", g7.DisplayPhone, key, time.Now())
+	if sensor.LoseBond(g7.DisplayPhone) {
+		t.Fatal("lost a bond that was never made")
+	}
+	sensor.MarkBonded(g7.DisplayPhone)
+	socket := filepath.Join(dir, "sock")
+	r, err := NewSimRadio(sensor, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Stop()
+	go r.Run()
+	if !r.HasBond(g7.DisplayPhone) || r.HasBond(g7.DisplayWatch) {
+		t.Fatal("the displays did not start with the sensor's bonds")
+	}
+
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c := &simTestClient{t: t, conn: conn, in: bufio.NewScanner(conn)}
+	c.send(map[string]interface{}{"type": "hello", "bundleId": "impossible-mux", "clientVersion": "3.1.0"})
+	id := peripheralID(3123456789)
+	connect := func(app, want string) map[string]interface{} {
+		c.send(map[string]interface{}{"type": "connect", "id": id, "central": app})
+		return c.expect(want)
+	}
+	hangUp := func() {
+		c.send(map[string]interface{}{"type": "cancel", "id": id})
+		c.expect("didDisconnect")
+	}
+
+	sensor.LoseBond(g7.DisplayPhone)
+	for i := 0; i < 2; i++ {
+		m := connect("com.example.loop", "didFailConnect")
+		if m["errorDomain"] != "CBErrorDomain" || m["errorCode"] != float64(14) {
+			t.Fatalf("failed with %v %v, want CBErrorDomain 14", m["errorDomain"], m["errorCode"])
+		}
+	}
+	connect("com.example.loop.watchkitapp", "didConnect")
+	hangUp()
+
+	if !r.ForgetBond(g7.DisplayPhone) || r.ForgetBond(g7.DisplayPhone) {
+		t.Fatal("the phone did not hold one bond to forget")
+	}
+	connect("com.example.loop", "didConnect")
+	hangUp()
+}

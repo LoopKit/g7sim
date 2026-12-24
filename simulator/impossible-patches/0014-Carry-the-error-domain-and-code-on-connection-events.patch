@@ -1,0 +1,28 @@
+From 71f6a1ca4b08020a37a2376a52124d68f6f562c4 Mon Sep 17 00:00:00 2001
+From: Pete Schwamb <pschwamb@gmail.com>
+Date: Thu, 24 Dec 2026 12:15:40 -0600
+Subject: [PATCH] Carry the error domain and code on connection events
+
+As proposed in mickeyl/ImpossiBLE#9, library side only: an app that checks
+the CBError code of a failed connect or a disconnect saw domain ImpossiBLE,
+code 1.
+---
+ Sources/ImpossiBLE/CBSActivator.m | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/Sources/ImpossiBLE/CBSActivator.m b/Sources/ImpossiBLE/CBSActivator.m
+index 265e500..4950f6b 100644
+--- a/Sources/ImpossiBLE/CBSActivator.m
++++ b/Sources/ImpossiBLE/CBSActivator.m
+@@ -1014,7 +1014,7 @@ static void cbs_handle_message(NSDictionary *msg) {
+         }
+         dispatch_queue_t queue = cbs_callback_queue_for_central(central);
+         CBPeripheral *cbPeripheral = (CBPeripheral *)peripheral;
+-        NSError *err = cbs_error_from_message(msg[@"error"]);
++        NSError *err = cbs_error_from_msg(msg);
+         NSNumber *timestampNum = msg[@"timestamp"];
+         NSNumber *isReconnectingNum = msg[@"isReconnecting"];
+         CFAbsoluteTime timestamp = [timestampNum respondsToSelector:@selector(doubleValue)] ? timestampNum.doubleValue : CFAbsoluteTimeGetCurrent();
+-- 
+2.54.0 (Apple Git-157)
+

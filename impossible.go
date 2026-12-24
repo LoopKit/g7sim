@@ -49,6 +49,8 @@ type SimRadio struct {
 	tried      time.Time // last attempt to bring up a pending connection
 	startAt    time.Time // a pending connect's start delay ends
 
+	bonds map[byte]bool // each display's half of its bond with the sensor, by display type
+
 	missedWakes int // readings advertised with nothing lodged to wake the app
 	failedLinks []time.Time
 	held        *heldRequests
@@ -179,7 +181,11 @@ func NewSimRadio(sensor *g7.Sensor, path string) (*SimRadio, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &SimRadio{sensor: sensor, path: path, listener: l, id: peripheralID(sensor.Serial()), appWindow: -1}
+	r := &SimRadio{sensor: sensor, path: path, listener: l, id: peripheralID(sensor.Serial()), appWindow: -1, bonds: map[byte]bool{}}
+	// The displays start out holding the bonds the sensor does.
+	for _, d := range []byte{g7.DisplayMedical, g7.DisplayPhone, g7.DisplayWatch} {
+		r.bonds[d] = sensor.HasBond(d)
+	}
 	log.Printf("serving the iOS Simulator on %s as peripheral %s", path, r.id)
 	go r.accept()
 	return r, nil
@@ -581,6 +587,10 @@ func (r *SimRadio) tryConnect(now time.Time) {
 		}
 		return
 	}
+	if d := displayOf(app); r.HasBond(d) && !r.sensor.HasBond(d) {
+		r.failLostBond(c, addr)
+		return
+	}
 	l := &simLink{radio: r, client: c, addr: addr, app: app, events: make(chan event, 256), notifying: map[g7.Char]string{}}
 	r.mu.Lock()
 	if r.client != c || !r.pending {
@@ -596,6 +606,40 @@ func (r *SimRadio) tryConnect(now time.Time) {
 	c.send(map[string]interface{}{"type": "didConnect", "id": r.id})
 	l.handler = g7.NewHandler(r.sensor, l, mode)
 	go l.run()
+}
+
+// HasBond says whether a display holds its half of the bond.
+func (r *SimRadio) HasBond(displayType byte) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.bonds[displayType]
+}
+
+func (r *SimRadio) SetBond(displayType byte, bonded bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.bonds[displayType] = bonded
+}
+
+// ForgetBond is the person tapping Forget This Device on a display. The sensor is not told.
+func (r *SimRadio) ForgetBond(displayType byte) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	had := r.bonds[displayType]
+	r.bonds[displayType] = false
+	return had
+}
+
+// failLostBond ends a link the way iOS does when its key gets no match from the sensor: the
+// app's connect fails, and is no longer pending.
+func (r *SimRadio) failLostBond(c *simClient, addr string) {
+	r.mu.Lock()
+	r.pending = false
+	r.mu.Unlock()
+	r.sensor.LinkClosed(time.Now())
+	log.Printf("%s: the sensor has no key for this display's bond; the connect fails", addr)
+	c.send(map[string]interface{}{"type": "didFailConnect", "id": r.id,
+		"error": "Peer removed pairing information", "errorDomain": "CBErrorDomain", "errorCode": 14})
 }
 
 // countFailedLink keeps the tally bluetoothd keeps of links to this sensor
@@ -717,8 +761,13 @@ type simLink struct {
 func (l *simLink) Addr() string { return l.addr }
 
 // AppDisplay is the Dexcom app the link rides: the watch's for a watch app, else the phone's.
-func (l *simLink) AppDisplay() byte {
-	if strings.Contains(strings.ToLower(l.app), "watch") {
+func (l *simLink) AppDisplay() byte { return displayOf(l.app) }
+
+func (l *simLink) HasBond(displayType byte) bool         { return l.radio.HasBond(displayType) }
+func (l *simLink) SetBond(displayType byte, bonded bool) { l.radio.SetBond(displayType, bonded) }
+
+func displayOf(app string) byte {
+	if strings.Contains(strings.ToLower(app), "watch") {
 		return g7.DisplayWatch
 	}
 	return g7.DisplayPhone
