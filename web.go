@@ -115,8 +115,17 @@ const indexHTML = `<!doctype html>
 
   <div class="card">
     <h2>Display slots</h2>
-    <table><thead><tr><th>Type</th><th>Held</th><th>Last seen</th><th>Misses</th><th>Muted</th></tr></thead>
-    <tbody id="slots"><tr><td colspan="5" class="muted">none yet</td></tr></tbody></table>
+    <table><thead><tr><th>Type</th><th>Held</th><th>Last seen</th><th>Misses</th><th>Muted</th><th>Bonded</th></tr></thead>
+    <tbody id="slots"><tr><td colspan="6" class="muted">none yet</td></tr></tbody></table>
+    <div style="margin-top:14px">Bluetooth bond at pairing:
+      <select id="bondMode"><option value="off">bonds at once</option><option value="refuse">refused (app not in front)</option><option value="ask">ask: wait for Pair</option><option value="request">request: the device decides</option></select></div>
+    <div id="bondPending" style="margin-top:8px"></div>
+    <div class="muted" style="margin-top:6px">A real G7 gives a phone or watch no glucose until that device's own system has paired with it. This setting plays that step for a device with a new key.<br>
+      <b>Bonds at once:</b> no pairing step. For unattended runs.<br>
+      <b>Refused:</b> as with the app not in front. The emulator hangs up 0.2 s after the app asks to bond. No glucose.<br>
+      <b>Ask:</b> you stand in for the device. No alert appears on it; a "Pair" button appears on this page instead. Click it within the time the app's keep-alive gives (about 31 s) and the emulator serves glucose; otherwise it hangs up.<br>
+      <b>Request:</b> the closest to a real new sensor, over a Bluetooth adapter only. The emulator sends the sensor's real pairing request and the device decides. App in front: its own Pair alert appears; tap Pair there, and glucose follows. If the device refuses (app not in front), or nobody answers in about 31 s, the emulator hangs up.<br>
+      At every level the link stays unencrypted: the emulator cannot finish a Bluetooth pairing.</div>
     <div style="margin-top:14px"><button id="muteWatch">Mute the watch</button></div>
     <div class="muted" style="margin-top:6px">A muted display is refused every reading, as if out of range; the others still collect. Ends when unmuted or the emulator restarts.</div>
     <div style="margin-top:14px"><button class="danger" id="forget">Forget all keys</button></div>
@@ -202,6 +211,8 @@ document.getElementById('forget').onclick = async()=>{ await fetch('/forget',{me
 const postJSON = async (path, body)=>{ await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); refresh(); };
 document.getElementById('muteWatch').onclick = ()=>postJSON('/mute',{displayType:3,muted:!watchMuted});
 document.getElementById('stopSensor').onclick = ()=>postJSON('/stop',{stopped:!sensorStopped});
+const postBond = body=>postJSON('/bond',body);
+document.getElementById('bondMode').onchange = e=>postBond({mode:e.target.value});
 
 async function refresh(){
   let s; try { s = await (await fetch('/status')).json(); } catch(e){ return; }
@@ -239,8 +250,13 @@ async function refresh(){
   document.getElementById('muteWatch').textContent = watchMuted ? 'Unmute the watch' : 'Mute the watch';
   const tb = document.getElementById('slots'); const keys = Object.keys(s.slots||{});
   tb.innerHTML = keys.length ? keys.map(k=>{const sl=s.slots[k];
-    return '<tr><td>'+(TYPE[k]||k)+'</td><td>'+(sl.held?'yes':'no')+'</td><td>'+ago(sl.lastSeen)+'</td><td>'+sl.misses+'</td><td>'+(muted.includes(+k)?'yes':'no')+'</td></tr>';}).join('')
-    : '<tr><td colspan="5" class="muted">none yet</td></tr>';
+    return '<tr><td>'+(TYPE[k]||k)+'</td><td>'+(sl.held?'yes':'no')+'</td><td>'+ago(sl.lastSeen)+'</td><td>'+sl.misses+'</td><td>'+(muted.includes(+k)?'yes':'no')+'</td>'
+      +'<td>'+(sl.bonded?'yes <button onclick="postBond({forget:'+k+'})">Forget bond</button>':'no')+'</td></tr>';}).join('')
+    : '<tr><td colspan="6" class="muted">none yet</td></tr>';
+  const bm = document.getElementById('bondMode'); if(document.activeElement!==bm) bm.value = s.bondMode||'off';
+  document.getElementById('bondPending').innerHTML = (s.bondPending||[]).map(p=>
+    (p.onDevice ? 'The '+(TYPE[p.displayType]||p.displayType)+' should be showing its own Pair alert. ' : '')
+    +'<button onclick="postBond({accept:'+p.displayType+'})">'+(p.onDevice ? 'Pair from here instead' : 'Pair on the '+(TYPE[p.displayType]||p.displayType))+'</button> <span class="muted">'+p.secondsLeft+' s left</span>').join(' ');
 }
 const PRESET = {10:{lifetime:240, warmup:27}, 15:{lifetime:360, warmup:62}};
 const field = id=>document.getElementById(id);
