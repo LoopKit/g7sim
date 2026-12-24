@@ -235,6 +235,20 @@ A link that goes out of range drops with a timeout, a connect waits, and the per
 advertisement is repeated when the app is back. `MUX_TRACE=1` logs each request and event for a
 peripheral with the app that holds it.
 
+A few more switches play what a radio and iOS do to an app's links:
+
+```bash
+curl -X POST 'localhost:8087/power?app=<bundle id>&on=0'   # Bluetooth off in the app (patch 0013)
+curl -X POST 'localhost:8087/vanish?app=<bundle id>'        # drop its pending connects, unannounced
+```
+
+Bluetooth off in an app takes it out of range of every peripheral and its CoreBluetooth reads
+powered off, as after the Control Center switch. `/vanish` cancels the app's connects that are
+not yet up and tells the app nothing, for testing how it recovers when the system loses a connect
+request. `-connect-delay 1s` holds each connect that long before the provider makes it, as a radio
+takes time to bring a link up; a cancel meanwhile ends it, and a repeated connect within the delay
+asks the providers again.
+
 For [suspension](#background-wakes-suspension-and-termination), give `-suspend` to the mux
 rather than to g7sim, so every provider's messages wake the app:
 

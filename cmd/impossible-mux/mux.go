@@ -64,6 +64,11 @@ type mux struct {
 	providers []string
 	suspend   suspender // set: each app is stopped while iOS would have it suspended
 
+	// connectDelay holds an app's connect this long before the provider makes it, as a radio
+	// takes time to bring a link up; zero, at once.
+	connectDelay time.Duration
+	delayed      map[string]*held // the connect each peripheral's delay holds; a cancel clears it
+
 	mu       sync.Mutex
 	apps     map[*app]bool
 	backends []*line // one connection per provider, nil while it is down
@@ -676,6 +681,16 @@ func (m *mux) fromApp(a *app, raw []byte, msg map[string]interface{}) {
 			return
 		case h == a:
 			to = m.targets(id)
+			if len(to) == 0 && len(all) > 0 {
+				// The app's earlier connect is still on its way (held by the connect delay)
+				// and no provider has claimed the peripheral yet: ask them all again.
+				pend := map[int]bool{}
+				for _, i := range all {
+					pend[i] = true
+				}
+				m.pending[id] = pend
+				to = all
+			}
 		default:
 			m.holder[id] = a
 			m.holdRaw[id] = raw
@@ -732,6 +747,33 @@ func (m *mux) fromApp(a *app, raw []byte, msg map[string]interface{}) {
 			log.Printf("app: %s for unknown peripheral %s dropped", t, id)
 		}
 		return
+	}
+	if t == "connect" && m.connectDelay > 0 {
+		// Made later, if the app still wants it: a cancel meanwhile ends it.
+		h := &held{a, raw}
+		m.mu.Lock()
+		if m.delayed == nil {
+			m.delayed = map[string]*held{}
+		}
+		m.delayed[id] = h
+		m.mu.Unlock()
+		time.AfterFunc(m.connectDelay, func() {
+			m.mu.Lock()
+			still := m.delayed[id] == h && m.holder[id] == a && !a.closed
+			if still {
+				delete(m.delayed, id)
+			}
+			m.mu.Unlock()
+			if still {
+				m.sendTo(to, raw)
+			}
+		})
+		return
+	}
+	if t == "cancel" {
+		m.mu.Lock()
+		delete(m.delayed, id)
+		m.mu.Unlock()
 	}
 	m.sendTo(to, raw)
 }
@@ -894,6 +936,31 @@ func (m *mux) fromProvider(i int, raw []byte, msg map[string]interface{}) {
 	}
 }
 
+// setPower switches Bluetooth off or on in an app, as the user does in Control Center: its
+// CoreBluetooth reads powered off (ImpossiBLE's powerState) and it is out of range of everything
+// while off.
+func (m *mux) setPower(bundle string, on bool) error {
+	if bundle == "" {
+		return fmt.Errorf("power needs app=<bundle id>")
+	}
+	if err := m.setRange(bundle, "", on); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	var to []*app
+	for a := range m.apps {
+		if a.bundle == bundle && !a.closed {
+			to = append(to, a)
+		}
+	}
+	m.mu.Unlock()
+	for _, a := range to {
+		m.toApp(a, map[string]interface{}{"type": "powerState", "on": on})
+	}
+	log.Printf("power: app %q Bluetooth %v", bundle, map[bool]string{true: "on", false: "off"}[on])
+	return nil
+}
+
 func (m *mux) appsList() []*app {
 	var out []*app
 	for a := range m.apps {
@@ -945,4 +1012,52 @@ func canonicalUUID(u string) string {
 		return u + "-0000-1000-8000-00805F9B34FB"
 	}
 	return u
+}
+
+// vanish drops an app's standing connects without telling it, as iOS has been seen to do when it
+// honoured a cancel and never called back: the app still believes its request stands, and none does. A link
+// already up is left alone. Returns how many requests were dropped.
+func (m *mux) vanish(bundle string) (int, error) {
+	if bundle == "" {
+		return 0, fmt.Errorf("vanish needs app=<bundle id>")
+	}
+	m.mu.Lock()
+	var cancels []string
+	n := 0
+	for id, h := range m.holder {
+		if h.bundle != bundle || m.connected[id] {
+			continue
+		}
+		delete(m.holder, id)
+		delete(m.holdRaw, id)
+		if d := m.delayed[id]; d != nil && d.app == h {
+			delete(m.delayed, id)
+		}
+		m.cutting[id] = true // the provider's answer to the cancel is not passed on
+		cancels = append(cancels, id)
+		n++
+	}
+	for id, hs := range m.waiting {
+		var keep []*held
+		for _, w := range hs {
+			if w.app.bundle == bundle {
+				n++
+				continue
+			}
+			keep = append(keep, w)
+		}
+		m.waiting[id] = keep
+	}
+	m.mu.Unlock()
+	log.Printf("vanish: app %q, %d standing connect(s) dropped without a callback", bundle, n)
+	for _, id := range cancels {
+		m.mu.Lock()
+		to := m.targets(id)
+		m.mu.Unlock()
+		raw, _ := json.Marshal(map[string]interface{}{"type": "cancel", "id": id})
+		m.sendTo(to, raw)
+		id := id
+		time.AfterFunc(1500*time.Millisecond, func() { m.cutDone(id) })
+	}
+	return n, nil
 }
