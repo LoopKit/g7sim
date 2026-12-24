@@ -581,6 +581,10 @@ func (r *SimRadio) tryConnect(now time.Time) {
 		}
 		return
 	}
+	if r.sensor.BondLost(displayOf(app)) {
+		r.failLostBond(c, addr)
+		return
+	}
 	l := &simLink{radio: r, client: c, addr: addr, app: app, events: make(chan event, 256), notifying: map[g7.Char]string{}}
 	r.mu.Lock()
 	if r.client != c || !r.pending {
@@ -596,6 +600,18 @@ func (r *SimRadio) tryConnect(now time.Time) {
 	c.send(map[string]interface{}{"type": "didConnect", "id": r.id})
 	l.handler = g7.NewHandler(r.sensor, l, mode)
 	go l.run()
+}
+
+// failLostBond ends a link the way iOS does when its key gets no match from the sensor: the
+// app's connect fails, and is no longer pending.
+func (r *SimRadio) failLostBond(c *simClient, addr string) {
+	r.mu.Lock()
+	r.pending = false
+	r.mu.Unlock()
+	r.sensor.LinkClosed(time.Now())
+	log.Printf("%s: the sensor has no key for this display's bond; the connect fails", addr)
+	c.send(map[string]interface{}{"type": "didFailConnect", "id": r.id,
+		"error": "Peer removed pairing information", "errorDomain": "CBErrorDomain", "errorCode": 14})
 }
 
 // countFailedLink keeps the tally bluetoothd keeps of links to this sensor
@@ -717,8 +733,10 @@ type simLink struct {
 func (l *simLink) Addr() string { return l.addr }
 
 // AppDisplay is the Dexcom app the link rides: the watch's for a watch app, else the phone's.
-func (l *simLink) AppDisplay() byte {
-	if strings.Contains(strings.ToLower(l.app), "watch") {
+func (l *simLink) AppDisplay() byte { return displayOf(l.app) }
+
+func displayOf(app string) byte {
+	if strings.Contains(strings.ToLower(app), "watch") {
 		return g7.DisplayWatch
 	}
 	return g7.DisplayPhone

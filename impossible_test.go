@@ -309,3 +309,61 @@ func TestSimRadioHoldsATerminatedAppsRequests(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	waitHeld(false)
 }
+
+// A bond only the sensor lost fails each of that display's connects with CBError 14, as an
+// iPhone does, until the display forgets the sensor. The other display is not affected.
+func TestSimRadioFailsConnectsOnALostBond(t *testing.T) {
+	dir, err := ioutil.TempDir("/tmp", "g7sim")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	age := 120 + 3.0/60
+	state, err := newState(sensorConfig{Code: "1234", Serial: 3123456789, AgeMinutes: &age})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sensor := g7.NewSensor(state, filepath.Join(dir, "state.json"), g7.MeasuredTiming())
+	sensor.Authenticated("P", g7.DisplayPhone, make([]byte, 16), time.Now())
+	if sensor.LoseBond(g7.DisplayPhone) {
+		t.Fatal("lost a bond that was never made")
+	}
+	sensor.MarkBonded(g7.DisplayPhone)
+	if !sensor.LoseBond(g7.DisplayPhone) {
+		t.Fatal("bond not lost")
+	}
+	socket := filepath.Join(dir, "sock")
+	r, err := NewSimRadio(sensor, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Stop()
+	go r.Run()
+
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c := &simTestClient{t: t, conn: conn, in: bufio.NewScanner(conn)}
+	c.send(map[string]interface{}{"type": "hello", "bundleId": "impossible-mux", "clientVersion": "3.1.0"})
+	id := peripheralID(3123456789)
+	connect := func(app, want string) map[string]interface{} {
+		c.send(map[string]interface{}{"type": "connect", "id": id, "central": app})
+		return c.expect(want)
+	}
+
+	for i := 0; i < 2; i++ {
+		m := connect("com.example.loop", "didFailConnect")
+		if m["errorDomain"] != "CBErrorDomain" || m["errorCode"] != float64(14) {
+			t.Fatalf("failed with %v %v, want CBErrorDomain 14", m["errorDomain"], m["errorCode"])
+		}
+	}
+	connect("com.example.loop.watchkitapp", "didConnect")
+	c.send(map[string]interface{}{"type": "cancel", "id": id})
+	c.expect("didDisconnect")
+
+	sensor.ForgetBond(g7.DisplayPhone)
+	connect("com.example.loop", "didConnect")
+}

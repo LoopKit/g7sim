@@ -113,9 +113,35 @@ func (s *Sensor) ForgetBond(displayType byte) bool {
 		return false
 	}
 	slot.Unbonded = true
+	slot.BondLost = false
 	s.dropBonds(displayType)
 	s.save()
 	return true
+}
+
+// LoseBond is the sensor losing a bond the display's system still holds. An iPhone then fails
+// every connect with CBError 14, peer removed pairing information, until the person forgets the
+// sensor in its Bluetooth settings (ForgetBond). Over a radio the system finds this out itself;
+// the Simulator's radio asks BondLost.
+func (s *Sensor) LoseBond(displayType byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	slot := s.state.Slots[displayType]
+	if slot == nil || slot.Unbonded {
+		return false
+	}
+	slot.Unbonded = true
+	slot.BondLost = true
+	s.dropBonds(displayType)
+	s.save()
+	return true
+}
+
+func (s *Sensor) BondLost(displayType byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	slot := s.state.Slots[displayType]
+	return slot != nil && slot.BondLost
 }
 
 // requestBond shows the display's Pair prompt until the deadline. The channel closes when an

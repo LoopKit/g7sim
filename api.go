@@ -28,6 +28,9 @@ import (
 //	               {"accept":3}     tap Pair on that display's prompt (0: any showing)
 //	               {"forget":3}     that display forgets the sensor in its Bluetooth
 //	                                settings: it must bond again before it gets glucose
+//	               {"lose":2}       the sensor loses that display's bond, which the display
+//	                                still holds: over ImpossiBLE its connects fail with
+//	                                CBError 14 until {"forget":2}
 //	POST /dexcom-app {"on":true}  a simulated Dexcom app shares each link, from the next
 //	                              connection; a restart goes back to the -dexcom-app flag
 //	POST /force-quit             (-transport impossible) the app's end is a force-quit:
@@ -110,13 +113,14 @@ func serveAPI(addr string, sensor *g7.Sensor, replace func(*g7.State)) {
 	})
 	http.HandleFunc("/bond", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			http.Error(w, "POST a bond mode, an accept or a forget", http.StatusMethodNotAllowed)
+			http.Error(w, "POST a bond mode, an accept, a forget or a lose", http.StatusMethodNotAllowed)
 			return
 		}
 		var m struct {
 			Mode   string `json:"mode"`
 			Accept *byte  `json:"accept"`
 			Forget *byte  `json:"forget"`
+			Lose   *byte  `json:"lose"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
 			http.Error(w, "bad bond request", http.StatusBadRequest)
@@ -145,6 +149,13 @@ func serveAPI(addr string, sensor *g7.Sensor, replace func(*g7.State)) {
 				return
 			}
 			log.Printf("display type %d forgot its bond", *m.Forget)
+		}
+		if m.Lose != nil {
+			if !sensor.LoseBond(*m.Lose) {
+				http.Error(w, "that display type has no bond", http.StatusNotFound)
+				return
+			}
+			log.Printf("the sensor lost display type %d's bond", *m.Lose)
 		}
 		writeJSON(w, sensor.Status())
 	})

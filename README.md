@@ -134,6 +134,12 @@ key still authenticates, with `05 01 02`, and it must bond again. The keep-alive
 than once before the bond request (Dexcom's watch app writes `06 FA` and waits for the person
 to open it); the link is held for the seconds the last one names, plus one.
 
+`POST /bond {"lose":2}` plays the sensor losing a bond the display still holds. In the Simulator
+each connect from that display then fails with `CBErrorDomain` 14, "Peer removed pairing
+information", as on an iPhone 11 Pro with iOS 27.3.1 (December 2026), until `{"forget":2}` plays the
+person forgetting the sensor under Settings → Bluetooth. On a Pi the display's own system finds
+the key missing. What makes a real sensor lose a bond, if anything does, is not known.
+
 ### Web UI
 
 Open `http://<pi>:8080/` for a control panel: the current reading and state, the
